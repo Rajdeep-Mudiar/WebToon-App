@@ -69,6 +69,7 @@ export const ComicDetailPage: React.FC<Props> = ({
           <img
             src={mediaUrl(comic.banner_url || comic.cover_url)}
             alt={comic.title}
+            referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
           <div className="absolute top-4 right-4">

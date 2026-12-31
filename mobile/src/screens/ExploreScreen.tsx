@@ -28,6 +28,7 @@ export const ExploreScreen: React.FC = () => {
   const [source, setSource] = useState<'all' | 'online' | 'local'>('all');
   const [genre, setGenre] = useState<string | undefined>(route.params?.initialGenre);
   const [comics, setComics] = useState<Comic[]>([]);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -38,14 +39,18 @@ export const ExploreScreen: React.FC = () => {
 
   const fetchList = useCallback(async () => {
     setLoading(true);
+    setOnlineError(null);
     try {
-      const res = await api.listComics({
+      const res = (await api.listComics({
         q: query.trim() || undefined,
         comic_type: comicType === 'All' ? undefined : comicType,
         genre,
         source,
-      });
+      })) as { comics: Comic[]; online_error?: string };
       setComics(res.comics);
+      setOnlineError(res.online_error || null);
+    } catch (err: any) {
+      setOnlineError(err?.message || 'Could not load comics.');
     } finally {
       setLoading(false);
     }
@@ -121,13 +126,17 @@ export const ExploreScreen: React.FC = () => {
           ListEmptyComponent={
             <EmptyState
               image={LocalImages.mascotMintCat}
-              title="No matching comics"
-              subtitle="Try another keyword or clear the genre filter."
-              actionLabel="Reset Filters"
+              title={onlineError ? 'Could not reach online catalog' : 'No matching comics'}
+              subtitle={onlineError || 'Try another keyword or clear the genre filter.'}
+              actionLabel={onlineError ? 'Retry' : 'Reset Filters'}
               onAction={() => {
-                setQuery('');
-                setComicType('All');
-                setGenre(undefined);
+                if (onlineError) {
+                  fetchList();
+                } else {
+                  setQuery('');
+                  setComicType('All');
+                  setGenre(undefined);
+                }
               }}
             />
           }

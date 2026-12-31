@@ -1090,6 +1090,32 @@ pub async fn local_translate_page(
 }
 
 #[tauri::command]
+pub async fn online_fetch_json(url: String) -> Result<Value, String> {
+    let allowed = url.starts_with("https://api.mangadex.org/")
+        || url.starts_with("https://kitsu.io/api/");
+    if !allowed {
+        return Err("Unsupported online catalog endpoint.".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("KawaiiToon/1.0 (+https://github.com/Rajdeep-Mudiar/WebToon-App)")
+        .build()
+        .map_err(|e| format!("Could not initialize network client: {}", e))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach online catalog: {}", e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("Online catalog returned HTTP {}.", status.as_u16()));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|e| format!("Invalid response from online catalog: {}", e))
+}
+
+#[tauri::command]
 pub fn local_get_dashboard(state: State<'_, BackendState>, user_id: String) -> Result<Value, String> {
     let store = state.data.lock().map_err(|_| "State locked.")?;
     let rows: Vec<&UsageEntry> = store.usage.iter().filter(|u| u.user_id == user_id).collect();

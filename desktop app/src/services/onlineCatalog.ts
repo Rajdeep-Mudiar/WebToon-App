@@ -4,9 +4,20 @@
  */
 
 import type { ChapterDetail, Comic } from '../api/types';
+import { isTauriRuntime } from './updater';
 
 const API = 'https://api.mangadex.org';
 const COVERS = 'https://uploads.mangadex.org/covers';
+
+async function fetchJson<T = any>(url: string): Promise<T> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<T>('online_fetch_json', { url });
+  }
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Online catalog returned HTTP ${resp.status}.`);
+  return resp.json() as Promise<T>;
+}
 
 export const ONLINE_COMIC_PREFIX = 'mdx:';
 export const ONLINE_CHAPTER_PREFIX = 'mdx-ch:';
@@ -19,9 +30,11 @@ export function isOnlineChapterId(id: string): boolean {
   return id.startsWith(ONLINE_CHAPTER_PREFIX);
 }
 
-function pickLocalized(map: Record<string, string> | undefined, fallback = 'Untitled'): string {
-  if (!map) return fallback;
-  return map.en || map['ja-ro'] || map.ja || map.ko || map.zh || Object.values(map)[0] || fallback;
+function pickLocalized(map: Record<string, string> | unknown, fallback = 'Untitled'): string {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return fallback;
+  const m = map as Record<string, string>;
+  const val = m.en || m['ja-ro'] || m.ja || m.ko || m.zh || Object.values(m).find((v) => typeof v === 'string' && v.trim());
+  return typeof val === 'string' && val.trim() ? val : fallback;
 }
 
 function mapOrigLangToType(lang: string): string {
@@ -101,9 +114,7 @@ export async function searchOnlineComics(params?: {
     qs.append('originalLanguage[]', 'zh');
   }
 
-  const resp = await fetch(`${API}/manga?${qs.toString()}`);
-  if (!resp.ok) throw new Error(`Online catalog unavailable (${resp.status}).`);
-  const data = await resp.json();
+  const data = await fetchJson<any>(`${API}/manga?${qs.toString()}`);
   return (data.data || []).map(parseComic);
 }
 
@@ -112,31 +123,22 @@ export async function getOnlineComicDetail(
   translatedLang = 'en'
 ): Promise<Comic> {
   const rawId = prefixedId.replace(ONLINE_COMIC_PREFIX, '');
-  const [mResp, fResp] = await Promise.all([
-    fetch(`${API}/manga/${rawId}?includes[]=cover_art&includes[]=author`),
-    fetch(
+  const [mData, fData] = await Promise.all([
+    fetchJson<any>(`${API}/manga/${rawId}?includes[]=cover_art&includes[]=author`),
+    fetchJson<any>(
       `${API}/manga/${rawId}/feed?limit=80&includeExternalUrl=0&contentRating[]=safe&order[chapter]=asc&translatedLanguage[]=${encodeURIComponent(translatedLang)}`
-    ),
+    ).catch(() => ({ data: [] })),
   ]);
-  if (!mResp.ok) throw new Error('Could not load online series details.');
-  const mData = await mResp.json();
   const comic = parseComic(mData.data);
 
-  let rawChapters: any[] = [];
-  if (fResp.ok) {
-    const fData = await fResp.json();
-    rawChapters = (fData.data || []).filter((c: any) => (c.attributes?.pages || 0) > 0);
-  }
+  let rawChapters: any[] = (fData?.data || []).filter((c: any) => (c.attributes?.pages || 0) > 0);
 
   // Fallback to any available language if chosen language has no readable chapters
   if (rawChapters.length === 0 && translatedLang !== 'all') {
-    const anyResp = await fetch(
+    const anyData = await fetchJson<any>(
       `${API}/manga/${rawId}/feed?limit=60&includeExternalUrl=0&contentRating[]=safe&order[chapter]=asc`
-    );
-    if (anyResp.ok) {
-      const anyData = await anyResp.json();
-      rawChapters = (anyData.data || []).filter((c: any) => (c.attributes?.pages || 0) > 0);
-    }
+    ).catch(() => ({ data: [] }));
+    rawChapters = (anyData?.data || []).filter((c: any) => (c.attributes?.pages || 0) > 0);
   }
 
   // Deduplicate by chapter number (keep highest page count)
@@ -171,12 +173,10 @@ export async function getOnlineComicDetail(
 
 export async function getOnlineChapterPages(prefixedChapterId: string): Promise<ChapterDetail> {
   const rawId = prefixedChapterId.replace(ONLINE_CHAPTER_PREFIX, '');
-  const [metaResp, homeResp] = await Promise.all([
-    fetch(`${API}/chapter/${rawId}?includes[]=manga`),
-    fetch(`${API}/at-home/server/${rawId}`),
+  const [meta, homeData] = await Promise.all([
+    fetchJson<any>(`${API}/chapter/${rawId}?includes[]=manga`).catch(() => null),
+    fetchJson<any>(`${API}/at-home/server/${rawId}`),
   ]);
-  if (!homeResp.ok) throw new Error('Could not load chapter pages from MangaDex.');
-  const homeData = await homeResp.json();
   const baseUrl: string = homeData.baseUrl;
   const hash: string = homeData.chapter?.hash || '';
   const files: string[] = homeData.chapter?.dataSaver || homeData.chapter?.data || [];
@@ -188,8 +188,7 @@ export async function getOnlineChapterPages(prefixedChapterId: string): Promise<
   let chNum = 1;
   let origLang = 'en';
 
-  if (metaResp.ok) {
-    const meta = await metaResp.json();
+  if (meta?.data) {
     const attr = meta.data?.attributes || {};
     origLang = attr.translatedLanguage || 'en';
     chNum = parseFloat(attr.chapter || '1') || 1;

@@ -55,6 +55,7 @@ export const HomePage: React.FC<Props> = ({ user, onOpenComic, onNavigate }) => 
           <img
             src={mediaUrl(hero.banner_url || hero.cover_url)}
             alt={hero.title}
+            referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#251F3B]/80 via-[#251F3B]/25 to-transparent flex flex-col justify-between p-7">
@@ -123,6 +124,10 @@ export const HomePage: React.FC<Props> = ({ user, onOpenComic, onNavigate }) => 
                 <img
                   src={mediaUrl(c.cover_url)}
                   alt={c.title}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = '/assets/hero_magic_languages.png';
+                  }}
                   className="w-full h-full object-cover"
                 />
                 <span className="absolute top-2.5 right-2.5 bg-white/95 text-violet-deep px-2 py-0.5 rounded-full text-[10px] font-black shadow-sm">

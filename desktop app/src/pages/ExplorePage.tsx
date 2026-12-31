@@ -18,6 +18,8 @@ export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
   const [source, setSource] = useState<'all' | 'online' | 'local'>('all');
   const [genre, setGenre] = useState<string | undefined>(initialGenre);
   const [comics, setComics] = useState<Comic[]>([]);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -28,23 +30,29 @@ export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
     let active = true;
     const t = setTimeout(async () => {
       setLoading(true);
+      setOnlineError(null);
       try {
-        const res = await api.listComics({
+        const res = (await api.listComics({
           q: query.trim() || undefined,
           comic_type: comicType === 'All' ? undefined : comicType,
           genre,
           source,
-        } as any);
-        if (active) setComics(res.comics);
+        })) as { comics: Comic[]; online_error?: string };
+        if (active) {
+          setComics(res.comics);
+          setOnlineError(res.online_error || null);
+        }
+      } catch (err: any) {
+        if (active) setOnlineError(err?.message || 'Could not load comics.');
       } finally {
         if (active) setLoading(false);
       }
-    }, 260);
+    }, 220);
     return () => {
       active = false;
       clearTimeout(t);
     };
-  }, [query, comicType, genre, source]);
+  }, [query, comicType, genre, source, reloadTick]);
 
   return (
     <div className="space-y-6 pb-8">
@@ -122,6 +130,18 @@ export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
         )}
       </div>
 
+      {onlineError && (
+        <div className="rounded-2xl bg-peach-soft border border-peach-deep/20 px-4 py-3 flex items-center justify-between gap-4 text-xs font-bold text-peach-deep">
+          <span>Online catalog issue: {onlineError}</span>
+          <button
+            onClick={() => setReloadTick((n) => n + 1)}
+            className="clay-btn-secondary px-3 py-1.5 text-xs font-extrabold shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3].map((k) => (
@@ -131,18 +151,19 @@ export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
       ) : comics.length === 0 ? (
         <EmptyState
           image="/assets/mascot_mint_cat.png"
-          title="No matching comics found"
-          subtitle="Try clearing your search or switching category filters."
+          title={onlineError ? 'Could not load online comics' : 'No matching comics found'}
+          subtitle={onlineError || 'Try clearing your search or switching category filters.'}
           action={
             <button
               onClick={() => {
                 setQuery('');
                 setComicType('All');
                 setGenre(undefined);
+                setReloadTick((n) => n + 1);
               }}
               className="clay-btn-primary px-5 py-2 text-xs font-extrabold"
             >
-              Reset Filters
+              {onlineError ? 'Retry Online Catalog' : 'Reset Filters'}
             </button>
           }
         />
@@ -158,7 +179,11 @@ export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
               <img
                 src={mediaUrl(c.cover_url)}
                 alt={c.title}
-                className="w-24 h-28 rounded-2xl object-cover shrink-0"
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = '/assets/hero_magic_languages.png';
+                }}
+                className="w-24 h-28 rounded-2xl object-cover shrink-0 bg-violet-soft"
               />
               <div className="min-w-0 flex-1">
                 <h3 className="text-base font-black text-ink truncate">{c.title}</h3>

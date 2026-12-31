@@ -280,6 +280,7 @@ export const ReaderPage: React.FC<Props> = ({
                   src={mediaUrl(pg.image_url)}
                   alt={`Page ${pg.page_number}`}
                   loading="lazy"
+                  referrerPolicy="no-referrer"
                   className="w-full h-auto block rounded-lg shadow-sm bg-white"
                 />
               ))}
@@ -294,6 +295,7 @@ export const ReaderPage: React.FC<Props> = ({
                 <img
                   src={mediaUrl(showTranslatedImg ? currentRes!.translated_image_url : currentPage.image_url)}
                   alt={`Page ${currentPage.page_number}`}
+                  referrerPolicy="no-referrer"
                   className="w-full h-auto block"
                 />
                 {displayMode === 'bubble_overlay' &&

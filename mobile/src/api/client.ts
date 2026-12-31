@@ -319,6 +319,7 @@ export const api = {
         }
       }
       let onlineList: Comic[] = [];
+      let onlineError: string | undefined;
       if (src !== 'local' && !params?.genre) {
         try {
           onlineList = (
@@ -328,11 +329,12 @@ export const api = {
               limit: src === 'online' ? 20 : 12,
             })
           ).map((c) => ({ ...c, bookmarked: bm.has(c.id) }));
-        } catch {
+        } catch (err: any) {
           onlineList = [];
+          onlineError = err?.message || 'Could not reach the online webtoon catalog right now.';
         }
       }
-      return { comics: [...onlineList, ...localList] };
+      return { comics: [...onlineList, ...localList], online_error: onlineError };
     }
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);

@@ -1,6 +1,6 @@
 [package]
 name = "kawaiitoon-desktop"
-version = "1.0.3"
+version = "1.0.4"
 description = "KawaiiToon Desktop - AI-Powered Comic Reader & Translator"
 authors = ["KawaiiToon"]
 edition = "2021"

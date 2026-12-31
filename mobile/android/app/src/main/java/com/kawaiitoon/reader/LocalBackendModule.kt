@@ -1007,6 +1007,36 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun onlineFetchJson(urlStr: String, promise: Promise) {
+        Thread {
+            if (!urlStr.startsWith("https://api.mangadex.org/") && !urlStr.startsWith("https://kitsu.io/api/")) {
+                return@Thread promise.reject("FORBIDDEN", "Unsupported online catalog endpoint.")
+            }
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15000
+                    readTimeout = 20000
+                    setRequestProperty("User-Agent", "KawaiiToon/1.0 (+https://github.com/Rajdeep-Mudiar/WebToon-App)")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = if (stream != null) BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
+                if (code !in 200..299) {
+                    return@Thread promise.reject("HTTP", "Online catalog returned HTTP $code.")
+                }
+                promise.resolve(body)
+            } catch (ex: Exception) {
+                promise.reject("NETWORK", "Could not reach online catalog: ${ex.message}")
+            } finally {
+                conn?.disconnect()
+            }
+        }.start()
+    }
+
+    @ReactMethod
     fun getDashboard(userId: String, promise: Promise) {
         synchronized(lock) {
             val s = loadStore()

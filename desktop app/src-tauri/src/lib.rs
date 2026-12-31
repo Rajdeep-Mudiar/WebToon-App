@@ -26,6 +26,7 @@ pub fn run() {
             local_backend::local_test_saved_key,
             local_backend::local_translate_page,
             local_backend::local_get_dashboard,
+            local_backend::online_fetch_json,
         ])
         .run(tauri::generate_context!())
         .expect("error while running KawaiiToon Desktop");
