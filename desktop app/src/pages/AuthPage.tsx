@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Heart, Server, Sparkles, UserPlus } from 'lucide-react';
-import { api, getBackendUrl, setBackendUrl, setToken } from '../api/client';
+import {
+  api,
+  getBackendUrl,
+  getConnectionMode,
+  setBackendUrl,
+  setConnectionMode,
+  setToken,
+} from '../api/client';
 import type { User } from '../api/types';
 
 interface Props {
@@ -16,6 +23,7 @@ export const AuthPage: React.FC<Props> = ({ onAuthed, notify }) => {
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [showServer, setShowServer] = useState(false);
+  const [connMode, setConnMode] = useState<'builtin' | 'remote'>(getConnectionMode());
   const [serverUrl, setServerUrl] = useState(getBackendUrl());
   const [loading, setLoading] = useState(false);
 
@@ -23,7 +31,8 @@ export const AuthPage: React.FC<Props> = ({ onAuthed, notify }) => {
     e.preventDefault();
     setLoading(true);
     try {
-      if (showServer && serverUrl.trim()) setBackendUrl(serverUrl);
+      setConnectionMode(connMode);
+      if (connMode === 'remote' && serverUrl.trim()) setBackendUrl(serverUrl);
       const res =
         mode === 'login'
           ? await api.login(email.trim(), password)
@@ -46,7 +55,8 @@ export const AuthPage: React.FC<Props> = ({ onAuthed, notify }) => {
   const handleDemo = async () => {
     setLoading(true);
     try {
-      if (showServer && serverUrl.trim()) setBackendUrl(serverUrl);
+      setConnectionMode(connMode);
+      if (connMode === 'remote' && serverUrl.trim()) setBackendUrl(serverUrl);
       const res = await api.login('demo@kawaiitoon.app', 'kawaii1234');
       setToken(res.access_token);
       notify('Signed in as Miku (Demo Reader)!', 'success');
@@ -84,7 +94,7 @@ export const AuthPage: React.FC<Props> = ({ onAuthed, notify }) => {
             className="w-64 h-64 object-cover rounded-[26px] shadow-lg my-4 border-4 border-white"
           />
           <p className="text-xs font-bold text-ink-secondary text-center leading-relaxed max-w-xs">
-            Read manga, manhwa, and manhua with your own Gemini, OpenRouter, or Groq keys — saved safely on your server.
+            Read manga, manhwa, and manhua with your own Gemini, OpenRouter, or Groq keys — works right out of the box with no server needed!
           </p>
         </div>
 
@@ -192,17 +202,49 @@ export const AuthPage: React.FC<Props> = ({ onAuthed, notify }) => {
             className="mt-5 flex items-center justify-center gap-1.5 text-xs font-bold text-ink-muted hover:text-violet-deep"
           >
             <Server size={13} />
-            {showServer ? 'Hide Server URL' : 'Configure Backend URL'}
+            {showServer
+              ? 'Hide Connection Options'
+              : connMode === 'builtin'
+              ? 'Mode: Built-in (No Server Needed)'
+              : 'Mode: Custom Server URL'}
           </button>
 
           {showServer && (
-            <div className="mt-2">
-              <input
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-                placeholder="http://localhost:8000"
-                className="clay-input w-full px-3 py-2 text-xs font-mono"
-              />
+            <div className="mt-3 space-y-2">
+              <div className="flex bg-canvas-alt p-1 rounded-full">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConnMode('builtin');
+                    setConnectionMode('builtin');
+                  }}
+                  className={`flex-1 py-1.5 rounded-full text-[11px] font-extrabold transition ${
+                    connMode === 'builtin' ? 'bg-white text-violet-deep shadow-sm' : 'text-ink-muted'
+                  }`}
+                >
+                  Built-in (Standalone)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConnMode('remote');
+                    setConnectionMode('remote');
+                  }}
+                  className={`flex-1 py-1.5 rounded-full text-[11px] font-extrabold transition ${
+                    connMode === 'remote' ? 'bg-white text-violet-deep shadow-sm' : 'text-ink-muted'
+                  }`}
+                >
+                  Custom Server
+                </button>
+              </div>
+              {connMode === 'remote' && (
+                <input
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="http://localhost:8000"
+                  className="clay-input w-full px-3 py-2 text-xs font-mono"
+                />
+              )}
             </div>
           )}
         </div>

@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { CloudDownload, LogOut, Server } from 'lucide-react';
-import { api, getBackendUrl, setBackendUrl } from '../api/client';
+import {
+  api,
+  getBackendUrl,
+  getConnectionMode,
+  setBackendUrl,
+  setConnectionMode,
+} from '../api/client';
 import type { User } from '../api/types';
 import {
   checkDesktopUpdate,
@@ -32,6 +38,7 @@ export const SettingsPage: React.FC<Props> = ({
   onFoundUpdate,
   notify,
 }) => {
+  const [connMode, setConnMode] = useState<'builtin' | 'remote'>(getConnectionMode());
   const [serverUrl, setServerUrl] = useState(getBackendUrl());
   const [autoCheck, setAutoCheck] = useState(getDesktopAutoCheck());
   const [checking, setChecking] = useState(false);
@@ -134,26 +141,56 @@ export const SettingsPage: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="pt-4 border-t border-canvas-alt">
-          <label className="flex items-center gap-1.5 text-xs font-extrabold text-ink-secondary mb-1.5">
-            <Server size={14} /> Backend Server URL
+        <div className="pt-4 border-t border-canvas-alt space-y-3">
+          <label className="flex items-center gap-1.5 text-xs font-extrabold text-ink-secondary">
+            <Server size={14} /> Connection Mode
           </label>
-          <div className="flex gap-2">
-            <input
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              className="clay-input flex-1 px-3.5 py-2 text-xs font-mono"
-            />
+          <div className="flex bg-canvas-alt p-1 rounded-full max-w-sm">
             <button
+              type="button"
               onClick={() => {
-                setBackendUrl(serverUrl);
-                notify('Backend URL updated.', 'success');
+                setConnMode('builtin');
+                setConnectionMode('builtin');
+                notify('Switched to Built-in Standalone Mode.', 'success');
               }}
-              className="clay-btn-secondary px-4 py-2 text-xs font-extrabold"
+              className={`flex-1 py-1.5 rounded-full text-xs font-extrabold transition ${
+                connMode === 'builtin' ? 'bg-white text-violet-deep shadow-sm' : 'text-ink-muted'
+              }`}
             >
-              Save
+              Built-in (No Server)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConnMode('remote');
+                setConnectionMode('remote');
+                notify('Switched to Custom Server Mode.', 'info');
+              }}
+              className={`flex-1 py-1.5 rounded-full text-xs font-extrabold transition ${
+                connMode === 'remote' ? 'bg-white text-violet-deep shadow-sm' : 'text-ink-muted'
+              }`}
+            >
+              Custom Server
             </button>
           </div>
+          {connMode === 'remote' && (
+            <div className="flex gap-2">
+              <input
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                className="clay-input flex-1 px-3.5 py-2 text-xs font-mono"
+              />
+              <button
+                onClick={() => {
+                  setBackendUrl(serverUrl);
+                  notify('Backend URL updated.', 'success');
+                }}
+                className="clay-btn-secondary px-4 py-2 text-xs font-extrabold"
+              >
+                Save
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

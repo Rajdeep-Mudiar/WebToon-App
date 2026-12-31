@@ -1,0 +1,1177 @@
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use chrono::{DateTime, Duration, Utc};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    sync::Mutex,
+};
+use tauri::State;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// Storage structs (persisted inside %APPDATA%\KawaiiToon\store.json)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalUser {
+    pub id: String,
+    pub email: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_key: String,
+    pub role: String,
+    pub password_salt: String,
+    pub password_hash: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicUser {
+    pub id: String,
+    pub email: String,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_key: String,
+    pub role: String,
+}
+
+impl From<&LocalUser> for PublicUser {
+    fn from(u: &LocalUser) -> Self {
+        Self {
+            id: u.id.clone(),
+            email: u.email.clone(),
+            username: u.username.clone(),
+            display_name: u.display_name.clone(),
+            avatar_key: u.avatar_key.clone(),
+            role: u.role.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredKey {
+    pub id: String,
+    pub user_id: String,
+    pub provider: String,
+    pub key_name: String,
+    pub encrypted_key: String,
+    pub masked_key: String,
+    pub preferred_model: Option<String>,
+    pub project_group_label: Option<String>,
+    pub priority: i32,
+    pub is_enabled: bool,
+    pub status: String,
+    pub last_used_at: Option<String>,
+    pub last_error: Option<String>,
+    pub cooldown_until: Option<String>,
+    pub requests_count: i32,
+    pub success_count: i32,
+    pub failure_count: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicKey {
+    pub id: String,
+    pub provider: String,
+    pub key_name: String,
+    pub masked_key: String,
+    pub preferred_model: Option<String>,
+    pub project_group_label: Option<String>,
+    pub quota_group_status: String,
+    pub priority: i32,
+    pub is_enabled: bool,
+    pub status: String,
+    pub last_used_at: Option<String>,
+    pub last_error: Option<String>,
+    pub requests_count: i32,
+    pub success_count: i32,
+    pub failure_count: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalPrefs {
+    pub preferred_provider: String,
+    pub provider_order: Vec<String>,
+    pub translation_mode: String,
+    pub source_language: String,
+    pub target_language: String,
+    pub display_mode: String,
+    pub ocr_engine: String,
+    pub auto_translate_next: bool,
+    pub rotation_enabled: bool,
+    pub respect_quota_groups: bool,
+    pub allow_local_fallback: bool,
+}
+
+impl Default for LocalPrefs {
+    fn default() -> Self {
+        Self {
+            preferred_provider: "gemini".into(),
+            provider_order: vec!["gemini".into(), "openrouter".into(), "groq".into()],
+            translation_mode: "auto".into(),
+            source_language: "auto".into(),
+            target_language: "en".into(),
+            display_mode: "bubble_overlay".into(),
+            ocr_engine: "auto".into(),
+            auto_translate_next: true,
+            rotation_enabled: true,
+            respect_quota_groups: true,
+            allow_local_fallback: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageEntry {
+    pub user_id: String,
+    pub provider: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub translated_pages: i64,
+    pub cache_hit: bool,
+    pub success: bool,
+    pub day: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LocalStore {
+    pub users: Vec<LocalUser>,
+    pub keys: Vec<StoredKey>,
+    pub prefs: HashMap<String, LocalPrefs>,
+    pub quota_cooldowns: HashMap<String, String>,
+    pub usage: Vec<UsageEntry>,
+    pub cache: HashMap<String, Value>,
+    pub active_user_id: Option<String>,
+}
+
+pub struct BackendState {
+    pub store_path: PathBuf,
+    pub key_bytes: [u8; 32],
+    pub data: Mutex<LocalStore>,
+}
+
+impl BackendState {
+    pub fn load() -> Self {
+        let base_dir = dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("KawaiiToon");
+        let _ = fs::create_dir_all(&base_dir);
+        let key_path = base_dir.join("vault.key");
+        let store_path = base_dir.join("store.json");
+
+        let key_bytes = if key_path.exists() {
+            let raw = fs::read(&key_path).unwrap_or_default();
+            if raw.len() == 32 {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&raw);
+                arr
+            } else {
+                generate_and_save_key(&key_path)
+            }
+        } else {
+            generate_and_save_key(&key_path)
+        };
+
+        let mut store: LocalStore = fs::read_to_string(&store_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        // Ensure seeded demo account exists out of the box
+        if !store.users.iter().any(|u| u.email == "demo@kawaiitoon.app") {
+            let (salt, hash) = hash_password("kawaii1234", None);
+            store.users.push(LocalUser {
+                id: Uuid::new_v4().to_string(),
+                email: "demo@kawaiitoon.app".into(),
+                username: "miku_reader".into(),
+                display_name: "Miku".into(),
+                avatar_key: "avatar_lavender_girl.png".into(),
+                role: "creator".into(),
+                password_salt: salt,
+                password_hash: hash,
+                created_at: Utc::now().to_rfc3339(),
+            });
+            save_store(&store_path, &store);
+        }
+
+        Self {
+            store_path,
+            key_bytes,
+            data: Mutex::new(store),
+        }
+    }
+
+    fn encrypt(&self, plaintext: &str) -> Result<String, String> {
+        let cipher = Aes256Gcm::new_from_slice(&self.key_bytes).map_err(|e| e.to_string())?;
+        let mut nonce_bytes = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut nonce_bytes);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let ct = cipher
+            .encrypt(nonce, plaintext.as_bytes())
+            .map_err(|_| "Could not encrypt credential.".to_string())?;
+        let mut combined = Vec::with_capacity(12 + ct.len());
+        combined.extend_from_slice(&nonce_bytes);
+        combined.extend_from_slice(&ct);
+        Ok(B64.encode(combined))
+    }
+
+    fn decrypt(&self, encoded: &str) -> Result<String, String> {
+        let raw = B64.decode(encoded).map_err(|_| "Invalid stored key.".to_string())?;
+        if raw.len() < 13 {
+            return Err("Corrupted stored key.".into());
+        }
+        let (nonce_bytes, ct) = raw.split_at(12);
+        let cipher = Aes256Gcm::new_from_slice(&self.key_bytes).map_err(|e| e.to_string())?;
+        let pt = cipher
+            .decrypt(Nonce::from_slice(nonce_bytes), ct)
+            .map_err(|_| "Could not unlock stored key.".to_string())?;
+        String::from_utf8(pt).map_err(|_| "Stored key encoding invalid.".into())
+    }
+}
+
+fn generate_and_save_key(path: &PathBuf) -> [u8; 32] {
+    let mut arr = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut arr);
+    let _ = fs::write(path, arr);
+    arr
+}
+
+fn save_store(path: &PathBuf, store: &LocalStore) {
+    if let Ok(json_str) = serde_json::to_string_pretty(store) {
+        let _ = fs::write(path, json_str);
+    }
+}
+
+fn hash_password(password: &str, existing_salt: Option<&str>) -> (String, String) {
+    let salt = match existing_salt {
+        Some(s) => s.to_string(),
+        None => {
+            let mut b = [0u8; 16];
+            rand::thread_rng().fill_bytes(&mut b);
+            hex::encode(b)
+        }
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update(b":");
+    hasher.update(password.as_bytes());
+    (salt, hex::encode(hasher.finalize()))
+}
+
+fn mask_key(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() <= 8 {
+        return "********".into();
+    }
+    let prefix = if s.len() >= 16 { 6 } else { 3 };
+    let suffix = if s.len() >= 12 { 3 } else { 2 };
+    let stars = "*".repeat((s.len() - prefix - suffix).clamp(6, 15));
+    format!("{}{}{}", &s[..prefix], stars, &s[s.len() - suffix..])
+}
+
+fn group_fp(user_id: &str, provider: &str, label: &Option<String>, key_id: &str) -> String {
+    match label {
+        Some(l) if !l.trim().is_empty() => format!("{}:{}:grp:{}", user_id, provider, l.trim().to_lowercase()),
+        _ => format!("{}:{}:key:{}", user_id, provider, key_id),
+    }
+}
+
+fn is_cooldown_active(ts: &Option<String>) -> bool {
+    if let Some(s) = ts {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+            return Utc::now() < dt.with_timezone(&Utc);
+        }
+    }
+    false
+}
+
+fn to_public_key(k: &StoredKey, store: &LocalStore) -> PublicKey {
+    let fp = group_fp(&k.user_id, &k.provider, &k.project_group_label, &k.id);
+    let q_status = if is_cooldown_active(&store.quota_cooldowns.get(&fp).cloned()) {
+        "rate_limited".to_string()
+    } else {
+        "available".to_string()
+    };
+    PublicKey {
+        id: k.id.clone(),
+        provider: k.provider.clone(),
+        key_name: k.key_name.clone(),
+        masked_key: k.masked_key.clone(),
+        preferred_model: k.preferred_model.clone(),
+        project_group_label: k.project_group_label.clone(),
+        quota_group_status: q_status,
+        priority: k.priority,
+        is_enabled: k.is_enabled,
+        status: k.status.clone(),
+        last_used_at: k.last_used_at.clone(),
+        last_error: k.last_error.clone(),
+        requests_count: k.requests_count,
+        success_count: k.success_count,
+        failure_count: k.failure_count,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auth commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn local_register(
+    state: State<'_, BackendState>,
+    email: String,
+    username: String,
+    display_name: String,
+    password: String,
+) -> Result<Value, String> {
+    let email = email.trim().to_lowercase();
+    let username = username.trim().to_lowercase();
+    if email.len() < 5 || !email.contains('@') {
+        return Err("Please enter a valid email address.".into());
+    }
+    if password.len() < 6 {
+        return Err("Password must be at least 6 characters.".into());
+    }
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    if store.users.iter().any(|u| u.email == email) {
+        return Err("An account with this email already exists.".into());
+    }
+    if store.users.iter().any(|u| u.username == username) {
+        return Err("This username is already taken.".into());
+    }
+    let (salt, hash) = hash_password(&password, None);
+    let user = LocalUser {
+        id: Uuid::new_v4().to_string(),
+        email,
+        username,
+        display_name: display_name.trim().to_string(),
+        avatar_key: "avatar_lavender_girl.png".into(),
+        role: "reader".into(),
+        password_salt: salt,
+        password_hash: hash,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    let pub_user = PublicUser::from(&user);
+    store.active_user_id = Some(user.id.clone());
+    store.users.push(user);
+    save_store(&state.store_path, &store);
+    Ok(json!({ "access_token": format!("local:{}", pub_user.id), "user": pub_user }))
+}
+
+#[tauri::command]
+pub fn local_login(
+    state: State<'_, BackendState>,
+    email: String,
+    password: String,
+) -> Result<Value, String> {
+    let email = email.trim().to_lowercase();
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    let user = store
+        .users
+        .iter()
+        .find(|u| u.email == email)
+        .cloned()
+        .ok_or_else(|| "Invalid email or password.".to_string())?;
+    let (_, check) = hash_password(&password, Some(&user.password_salt));
+    if check != user.password_hash {
+        return Err("Invalid email or password.".into());
+    }
+    store.active_user_id = Some(user.id.clone());
+    save_store(&state.store_path, &store);
+    Ok(json!({ "access_token": format!("local:{}", user.id), "user": PublicUser::from(&user) }))
+}
+
+#[tauri::command]
+pub fn local_me(state: State<'_, BackendState>, user_id: String) -> Result<Value, String> {
+    let store = state.data.lock().map_err(|_| "State locked.")?;
+    let user = store
+        .users
+        .iter()
+        .find(|u| u.id == user_id)
+        .ok_or_else(|| "Session expired. Please sign in again.".to_string())?;
+    Ok(json!({ "user": PublicUser::from(user) }))
+}
+
+#[tauri::command]
+pub fn local_update_profile(
+    state: State<'_, BackendState>,
+    user_id: String,
+    display_name: Option<String>,
+    avatar_key: Option<String>,
+) -> Result<Value, String> {
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    let user = store
+        .users
+        .iter_mut()
+        .find(|u| u.id == user_id)
+        .ok_or_else(|| "Account not found.".to_string())?;
+    if let Some(dn) = display_name {
+        user.display_name = dn.trim().to_string();
+    }
+    if let Some(ak) = avatar_key {
+        user.avatar_key = ak;
+    }
+    let pub_u = PublicUser::from(&*user);
+    save_store(&state.store_path, &store);
+    Ok(json!({ "user": pub_u }))
+}
+
+// ---------------------------------------------------------------------------
+// Providers, API keys & preferences
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn local_list_providers(state: State<'_, BackendState>, user_id: String) -> Result<Value, String> {
+    let store = state.data.lock().map_err(|_| "State locked.")?;
+    let defs = vec![
+        ("gemini", "Google Gemini", "Primary AI translation engine using Gemini Flash models.", "https://ai.google.dev/gemini-api/docs/models", "AIza..."),
+        ("openrouter", "OpenRouter", "Multi-model gateway with free and paid model options.", "https://openrouter.ai/docs", "sk-or-v1-..."),
+        ("groq", "Groq", "Fast inference provider for low-latency text translation.", "https://console.groq.com/docs/models", "gsk_..."),
+    ];
+    let providers: Vec<Value> = defs
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, name, desc, docs, hint))| {
+            let matching: Vec<&StoredKey> = store
+                .keys
+                .iter()
+                .filter(|k| k.user_id == user_id && k.provider == id)
+                .collect();
+            let active = matching.iter().filter(|k| k.is_enabled && k.status == "active").count();
+            json!({
+                "id": id,
+                "display_name": name,
+                "description": desc,
+                "docs_url": docs,
+                "key_prefix_hint": hint,
+                "preferred_model": "auto",
+                "auto_select_model": true,
+                "is_enabled": true,
+                "priority": i + 1,
+                "key_count": matching.len(),
+                "active_key_count": active
+            })
+        })
+        .collect();
+    Ok(json!({ "providers": providers }))
+}
+
+#[tauri::command]
+pub fn local_list_provider_models(provider: String) -> Result<Value, String> {
+    let models = match provider.as_str() {
+        "gemini" => vec![
+            json!({ "id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash", "description": "Fast model ideal for comic dialogue.", "free_tier_note": "Depends on your Google AI Studio account tier.", "is_recommended": true, "is_deprecated": false }),
+            json!({ "id": "gemini-2.0-flash", "display_name": "Gemini 2.0 Flash", "description": "Low-latency Flash model.", "free_tier_note": "Subject to account limits.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "gemini-2.5-flash-lite", "display_name": "Gemini 2.5 Flash-Lite", "description": "Lightweight cost-efficient model.", "free_tier_note": "Subject to account limits.", "is_recommended": false, "is_deprecated": false }),
+        ],
+        "openrouter" => vec![
+            json!({ "id": "google/gemini-2.0-flash-exp:free", "display_name": "Gemini 2.0 Flash (Free Route)", "description": "Free route via OpenRouter when available.", "free_tier_note": "Availability varies.", "is_recommended": true, "is_deprecated": false }),
+            json!({ "id": "meta-llama/llama-3.3-70b-instruct:free", "display_name": "Llama 3.3 70B Instruct (Free)", "description": "Strong multilingual dialogue model.", "free_tier_note": "Free-tier rate limits apply.", "is_recommended": false, "is_deprecated": false }),
+        ],
+        _ => vec![
+            json!({ "id": "llama-3.3-70b-versatile", "display_name": "Llama 3.3 70B Versatile", "description": "High-quality fast model on Groq.", "free_tier_note": "Depends on your Groq organization tier.", "is_recommended": true, "is_deprecated": false }),
+            json!({ "id": "llama-3.1-8b-instant", "display_name": "Llama 3.1 8B Instant", "description": "Ultra-fast compact model.", "free_tier_note": "Depends on your Groq organization tier.", "is_recommended": false, "is_deprecated": false }),
+        ],
+    };
+    Ok(json!({ "provider": provider, "models": models }))
+}
+
+#[tauri::command]
+pub fn local_list_keys(state: State<'_, BackendState>, user_id: String) -> Result<Value, String> {
+    let store = state.data.lock().map_err(|_| "State locked.")?;
+    let mut keys: Vec<PublicKey> = store
+        .keys
+        .iter()
+        .filter(|k| k.user_id == user_id)
+        .map(|k| to_public_key(k, &store))
+        .collect();
+    keys.sort_by_key(|k| (k.provider.clone(), k.priority));
+    Ok(json!({ "keys": keys }))
+}
+
+#[tauri::command]
+pub fn local_create_key(
+    state: State<'_, BackendState>,
+    user_id: String,
+    provider: String,
+    key_name: String,
+    api_key: String,
+    preferred_model: Option<String>,
+    project_group_label: Option<String>,
+    is_enabled: bool,
+) -> Result<Value, String> {
+    let cleaned = api_key.trim();
+    if cleaned.len() < 8 {
+        return Err("API key appears too short.".into());
+    }
+    let encrypted = state.encrypt(cleaned)?;
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    let prov = provider.to_lowercase();
+    let count = store.keys.iter().filter(|k| k.user_id == user_id && k.provider == prov).count() as i32;
+    let rec = StoredKey {
+        id: Uuid::new_v4().to_string(),
+        user_id,
+        provider: prov,
+        key_name: key_name.trim().to_string(),
+        encrypted_key: encrypted,
+        masked_key: mask_key(cleaned),
+        preferred_model,
+        project_group_label: project_group_label.filter(|s| !s.trim().is_empty()),
+        priority: count + 1,
+        is_enabled,
+        status: if is_enabled { "active".into() } else { "disabled".into() },
+        last_used_at: None,
+        last_error: None,
+        cooldown_until: None,
+        requests_count: 0,
+        success_count: 0,
+        failure_count: 0,
+    };
+    let pub_key = to_public_key(&rec, &store);
+    store.keys.push(rec);
+    save_store(&state.store_path, &store);
+    Ok(json!({ "key": pub_key }))
+}
+
+#[tauri::command]
+pub fn local_update_key(
+    state: State<'_, BackendState>,
+    user_id: String,
+    key_id: String,
+    key_name: Option<String>,
+    api_key: Option<String>,
+    preferred_model: Option<String>,
+    project_group_label: Option<String>,
+    is_enabled: Option<bool>,
+) -> Result<Value, String> {
+    let new_encrypted = match api_key.as_deref().map(str::trim) {
+        Some(k) if !k.is_empty() => Some((state.encrypt(k)?, mask_key(k))),
+        _ => None,
+    };
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    let idx = store
+        .keys
+        .iter()
+        .position(|k| k.id == key_id && k.user_id == user_id)
+        .ok_or_else(|| "API key not found.".to_string())?;
+    {
+        let rec = &mut store.keys[idx];
+        if let Some(n) = key_name {
+            rec.key_name = n.trim().to_string();
+        }
+        if let Some(pm) = preferred_model {
+            rec.preferred_model = if pm.trim().is_empty() { None } else { Some(pm) };
+        }
+        if let Some(pg) = project_group_label {
+            rec.project_group_label = if pg.trim().is_empty() { None } else { Some(pg) };
+        }
+        if let Some((enc, masked)) = new_encrypted {
+            rec.encrypted_key = enc;
+            rec.masked_key = masked;
+            rec.status = "active".into();
+            rec.last_error = None;
+            rec.cooldown_until = None;
+        }
+        if let Some(en) = is_enabled {
+            rec.is_enabled = en;
+            rec.status = if !en {
+                "disabled".into()
+            } else if rec.status == "disabled" {
+                "active".into()
+            } else {
+                rec.status.clone()
+            };
+        }
+    }
+    let pub_key = to_public_key(&store.keys[idx], &store);
+    save_store(&state.store_path, &store);
+    Ok(json!({ "key": pub_key }))
+}
+
+#[tauri::command]
+pub fn local_delete_key(state: State<'_, BackendState>, user_id: String, key_id: String) -> Result<Value, String> {
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    let before = store.keys.len();
+    store.keys.retain(|k| !(k.id == key_id && k.user_id == user_id));
+    if store.keys.len() == before {
+        return Err("API key not found.".into());
+    }
+    save_store(&state.store_path, &store);
+    Ok(json!({ "deleted": true }))
+}
+
+#[tauri::command]
+pub fn local_reorder_keys(
+    state: State<'_, BackendState>,
+    user_id: String,
+    ordered_key_ids: Vec<String>,
+) -> Result<Value, String> {
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    let mut counters: HashMap<String, i32> = HashMap::new();
+    for kid in ordered_key_ids {
+        if let Some(k) = store.keys.iter_mut().find(|k| k.id == kid && k.user_id == user_id) {
+            let entry = counters.entry(k.provider.clone()).or_insert(0);
+            *entry += 1;
+            k.priority = *entry;
+        }
+    }
+    let mut pub_keys: Vec<PublicKey> = store
+        .keys
+        .iter()
+        .filter(|k| k.user_id == user_id)
+        .map(|k| to_public_key(k, &store))
+        .collect();
+    pub_keys.sort_by_key(|k| (k.provider.clone(), k.priority));
+    save_store(&state.store_path, &store);
+    Ok(json!({ "keys": pub_keys }))
+}
+
+#[tauri::command]
+pub fn local_get_preferences(state: State<'_, BackendState>, user_id: String) -> Result<Value, String> {
+    let store = state.data.lock().map_err(|_| "State locked.")?;
+    let pref = store.prefs.get(&user_id).cloned().unwrap_or_default();
+    Ok(json!({ "preferences": pref }))
+}
+
+#[tauri::command]
+pub fn local_update_preferences(
+    state: State<'_, BackendState>,
+    user_id: String,
+    patch: Value,
+) -> Result<Value, String> {
+    let mut store = state.data.lock().map_err(|_| "State locked.")?;
+    let pref = store.prefs.entry(user_id).or_default();
+    if let Some(v) = patch.get("preferred_provider").and_then(Value::as_str) {
+        pref.preferred_provider = v.to_lowercase();
+    }
+    if let Some(v) = patch.get("translation_mode").and_then(Value::as_str) {
+        pref.translation_mode = v.to_string();
+    }
+    if let Some(v) = patch.get("target_language").and_then(Value::as_str) {
+        pref.target_language = v.to_string();
+    }
+    if let Some(v) = patch.get("display_mode").and_then(Value::as_str) {
+        pref.display_mode = v.to_string();
+    }
+    if let Some(v) = patch.get("auto_translate_next").and_then(Value::as_bool) {
+        pref.auto_translate_next = v;
+    }
+    if let Some(v) = patch.get("rotation_enabled").and_then(Value::as_bool) {
+        pref.rotation_enabled = v;
+    }
+    if let Some(v) = patch.get("respect_quota_groups").and_then(Value::as_bool) {
+        pref.respect_quota_groups = v;
+    }
+    if let Some(v) = patch.get("allow_local_fallback").and_then(Value::as_bool) {
+        pref.allow_local_fallback = v;
+    }
+    let cloned = pref.clone();
+    save_store(&state.store_path, &store);
+    Ok(json!({ "preferences": cloned }))
+}
+
+// ---------------------------------------------------------------------------
+// Real Provider API Testing & Comic Translation (Gemini / OpenRouter / Groq)
+// ---------------------------------------------------------------------------
+
+async fn validate_key_remote(provider: &str, api_key: &str) -> (bool, String) {
+    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build() {
+        Ok(c) => c,
+        Err(_) => return (false, "Could not create network client.".into()),
+    };
+    let resp = match provider {
+        "gemini" => client
+            .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=5")
+            .header("x-goog-api-key", api_key)
+            .send()
+            .await,
+        "openrouter" => client
+            .get("https://openrouter.ai/api/v1/auth/key")
+            .bearer_auth(api_key)
+            .send()
+            .await,
+        "groq" => client
+            .get("https://api.groq.com/openai/v1/models")
+            .bearer_auth(api_key)
+            .send()
+            .await,
+        _ => return (false, format!("Unsupported provider: {}", provider)),
+    };
+    match resp {
+        Ok(r) if r.status().is_success() => (true, format!("{} API key verified and ready!", provider)),
+        Ok(r) if r.status().as_u16() == 401 => (false, "This API key is invalid. Please double-check it.".into()),
+        Ok(r) if r.status().as_u16() == 403 => (false, "This API key lacks permission for this service.".into()),
+        Ok(r) if r.status().as_u16() == 429 => (false, "Rate limit reached temporarily. Try again shortly.".into()),
+        Ok(r) => (false, format!("Provider returned status {}.", r.status().as_u16())),
+        Err(_) => (false, "Could not reach the AI provider. Check your internet connection.".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn local_test_unsaved_key(provider: String, api_key: String) -> Result<Value, String> {
+    let (ok, message) = validate_key_remote(&provider.to_lowercase(), api_key.trim()).await;
+    Ok(json!({ "ok": ok, "message": message }))
+}
+
+#[tauri::command]
+pub async fn local_test_saved_key(
+    state: State<'_, BackendState>,
+    user_id: String,
+    key_id: String,
+) -> Result<Value, String> {
+    let (provider, raw_key) = {
+        let store = state.data.lock().map_err(|_| "State locked.")?;
+        let k = store
+            .keys
+            .iter()
+            .find(|k| k.id == key_id && k.user_id == user_id)
+            .ok_or_else(|| "API key not found.".to_string())?;
+        (k.provider.clone(), state.decrypt(&k.encrypted_key)?)
+    };
+    let (ok, message) = validate_key_remote(&provider, &raw_key).await;
+    let pub_key = {
+        let mut store = state.data.lock().map_err(|_| "State locked.")?;
+        let idx = store.keys.iter().position(|k| k.id == key_id && k.user_id == user_id).unwrap();
+        {
+            let k = &mut store.keys[idx];
+            if ok {
+                k.status = if k.is_enabled { "active".into() } else { "disabled".into() };
+                k.last_error = None;
+                k.cooldown_until = None;
+            } else {
+                k.last_error = Some(message.clone());
+                if message.contains("invalid") {
+                    k.status = "invalid".into();
+                }
+            }
+        }
+        let pk = to_public_key(&store.keys[idx], &store);
+        save_store(&state.store_path, &store);
+        pk
+    };
+    Ok(json!({ "ok": ok, "message": message, "key": pub_key }))
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BubbleInput {
+    pub id: String,
+    pub text: String,
+    pub bbox: Value,
+    pub speaker_hint: Option<String>,
+}
+
+fn extract_json_object(raw: &str) -> &str {
+    let s = raw.trim();
+    if let (Some(start), Some(end)) = (s.find('{'), s.rfind('}')) {
+        if end > start {
+            return &s[start..=end];
+        }
+    }
+    s
+}
+
+async fn call_provider_translate(
+    provider: &str,
+    api_key: &str,
+    model: &str,
+    bubbles: &[BubbleInput],
+    source_language: &str,
+    target_language: &str,
+    glossary: &[Value],
+) -> Result<(Vec<Value>, i64, i64, String), (Option<u16>, String)> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| (None, "Could not create HTTP client.".to_string()))?;
+
+    let sys = format!(
+        "You are a senior comic/manga localization translator. Translate all dialogue bubbles from {} into natural, expressive {}. Preserve tone, personality, humor, and honorifics. Keep every bubble id identical. Return ONLY valid JSON: {{\"translations\":[{{\"id\":\"bubble_1\",\"original\":\"...\",\"translated\":\"...\",\"character\":\"...\",\"tone\":\"...\"}}]}}",
+        source_language, target_language
+    );
+    let user_payload = json!({
+        "bubbles": bubbles.iter().map(|b| json!({"id": b.id, "text": b.text, "speaker_hint": b.speaker_hint})).collect::<Vec<_>>(),
+        "glossary": glossary
+    });
+    let user_prompt = format!("Localize every speech bubble below:\n{}", user_payload);
+
+    let (raw_text, in_tok, out_tok, used_model) = match provider {
+        "gemini" => {
+            let m = if model.is_empty() || model == "auto" { "gemini-2.5-flash" } else { model };
+            let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent", m);
+            let resp = client
+                .post(&url)
+                .header("x-goog-api-key", api_key)
+                .json(&json!({
+                    "systemInstruction": { "parts": [{ "text": sys }] },
+                    "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
+                    "generationConfig": { "temperature": 0.35, "responseMimeType": "application/json" }
+                }))
+                .send()
+                .await
+                .map_err(|_| (None, "Could not reach Google Gemini.".to_string()))?;
+            let status = resp.status().as_u16();
+            if !resp.status().is_success() {
+                return Err((Some(status), format!("Gemini returned status {}.", status)));
+            }
+            let data: Value = resp.json().await.map_err(|_| (Some(status), "Invalid Gemini response.".into()))?;
+            let text = data["candidates"][0]["content"]["parts"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let it = data["usageMetadata"]["promptTokenCount"].as_i64().unwrap_or(0);
+            let ot = data["usageMetadata"]["candidatesTokenCount"].as_i64().unwrap_or(0);
+            (text, it, ot, m.to_string())
+        }
+        "openrouter" | "groq" => {
+            let (url, default_m) = if provider == "openrouter" {
+                ("https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.0-flash-exp:free")
+            } else {
+                ("https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile")
+            };
+            let m = if model.is_empty() || model == "auto" { default_m } else { model };
+            let resp = client
+                .post(url)
+                .bearer_auth(api_key)
+                .json(&json!({
+                    "model": m,
+                    "temperature": 0.35,
+                    "response_format": { "type": "json_object" },
+                    "messages": [
+                        { "role": "system", "content": sys },
+                        { "role": "user", "content": user_prompt }
+                    ]
+                }))
+                .send()
+                .await
+                .map_err(|_| (None, format!("Could not reach {}.", provider)))?;
+            let status = resp.status().as_u16();
+            if !resp.status().is_success() {
+                return Err((Some(status), format!("{} returned status {}.", provider, status)));
+            }
+            let data: Value = resp.json().await.map_err(|_| (Some(status), "Invalid provider response.".into()))?;
+            let text = data["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let it = data["usage"]["prompt_tokens"].as_i64().unwrap_or(0);
+            let ot = data["usage"]["completion_tokens"].as_i64().unwrap_or(0);
+            (text, it, ot, m.to_string())
+        }
+        _ => return Err((Some(400), format!("Unsupported provider: {}", provider))),
+    };
+
+    let parsed: Value = serde_json::from_str(extract_json_object(&raw_text))
+        .map_err(|_| (Some(500), "The AI returned an incomplete response format. Please retry.".into()))?;
+    let list = parsed["translations"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| (Some(500), "Missing translations list in AI response.".into()))?;
+    let mut merged = Vec::new();
+    for b in bubbles {
+        if let Some(hit) = list.iter().find(|it| it["id"].as_str() == Some(b.id.as_str())) {
+            let tr = hit["translated"].as_str().unwrap_or("").trim();
+            if !tr.is_empty() {
+                merged.push(json!({
+                    "id": b.id,
+                    "original": hit["original"].as_str().unwrap_or(&b.text),
+                    "translated": tr,
+                    "character": hit["character"].as_str().unwrap_or(b.speaker_hint.as_deref().unwrap_or("Unknown")),
+                    "tone": hit["tone"].as_str().unwrap_or("neutral"),
+                    "bbox": b.bbox
+                }));
+            }
+        }
+    }
+    if merged.len() != bubbles.len() {
+        return Err((Some(500), "AI translation was incomplete. Please retry.".into()));
+    }
+    Ok((merged, in_tok, out_tok, used_model))
+}
+
+#[tauri::command]
+pub async fn local_translate_page(
+    state: State<'_, BackendState>,
+    user_id: String,
+    comic_id: String,
+    chapter_id: String,
+    page_id: String,
+    image_url: String,
+    source_language: String,
+    target_language: String,
+    bubbles: Vec<BubbleInput>,
+    glossary: Vec<Value>,
+    glossary_version: i32,
+    force_refresh: bool,
+) -> Result<Value, String> {
+    let cache_key = format!("{}|{}|{}|{}", page_id, source_language, target_language, glossary_version);
+    if !force_refresh {
+        let mut store = state.data.lock().map_err(|_| "State locked.")?;
+        if let Some(cached) = store.cache.get(&cache_key).cloned() {
+            store.usage.push(UsageEntry {
+                user_id,
+                provider: cached["provider"].as_str().unwrap_or("cache").to_string(),
+                input_tokens: 0,
+                output_tokens: 0,
+                translated_pages: 1,
+                cache_hit: true,
+                success: true,
+                day: Utc::now().format("%m/%d").to_string(),
+            });
+            save_store(&state.store_path, &store);
+            let mut out = cached;
+            out["cache_hit"] = json!(true);
+            return Ok(out);
+        }
+    }
+
+    // Build ordered candidate key list respecting preferences & quota groups
+    let (candidates, respect_groups, rotation_enabled) = {
+        let store = state.data.lock().map_err(|_| "State locked.")?;
+        let pref = store.prefs.get(&user_id).cloned().unwrap_or_default();
+        let mut order = vec![pref.preferred_provider.clone()];
+        for p in pref.provider_order {
+            if !order.contains(&p) {
+                order.push(p);
+            }
+        }
+        let mut list = Vec::new();
+        for p in order {
+            let mut ks: Vec<StoredKey> = store
+                .keys
+                .iter()
+                .filter(|k| k.user_id == user_id && k.provider == p && k.is_enabled)
+                .cloned()
+                .collect();
+            ks.sort_by_key(|k| k.priority);
+            for k in ks {
+                if k.status == "invalid" || k.status == "forbidden" {
+                    continue;
+                }
+                if is_cooldown_active(&k.cooldown_until) {
+                    continue;
+                }
+                let fp = group_fp(&k.user_id, &k.provider, &k.project_group_label, &k.id);
+                if pref.respect_quota_groups && is_cooldown_active(&store.quota_cooldowns.get(&fp).cloned()) {
+                    continue;
+                }
+                if let Ok(raw) = state.decrypt(&k.encrypted_key) {
+                    list.push((k, raw, fp));
+                }
+            }
+        }
+        (list, pref.respect_quota_groups, pref.rotation_enabled)
+    };
+
+    if candidates.is_empty() {
+        return Ok(json!({
+            "success": false,
+            "page_id": page_id,
+            "comic_id": comic_id,
+            "chapter_id": chapter_id,
+            "source_language": source_language,
+            "target_language": target_language,
+            "cache_hit": false,
+            "cache_scope": "private",
+            "bubbles": [],
+            "original_image_url": image_url,
+            "error_message": "Add a Google Gemini, OpenRouter, or Groq API key in AI & Keys to translate comic pages."
+        }));
+    }
+
+    let mut exhausted_groups = HashSet::new();
+    let mut last_err = "All configured providers are currently unavailable.".to_string();
+
+    for (key_meta, raw_key, fp) in candidates {
+        if respect_groups && exhausted_groups.contains(&fp) {
+            continue;
+        }
+        let model = key_meta.preferred_model.clone().unwrap_or_else(|| "auto".into());
+        match call_provider_translate(&key_meta.provider, &raw_key, &model, &bubbles, &source_language, &target_language, &glossary).await {
+            Ok((translated_bubbles, in_tok, out_tok, used_model)) => {
+                let result = json!({
+                    "success": true,
+                    "page_id": page_id,
+                    "comic_id": comic_id,
+                    "chapter_id": chapter_id,
+                    "source_language": source_language,
+                    "target_language": target_language,
+                    "cache_hit": false,
+                    "cache_scope": "private",
+                    "provider": key_meta.provider,
+                    "model": used_model,
+                    "ocr_engine": "bundled-bubble-index",
+                    "bubbles": translated_bubbles,
+                    "original_image_url": image_url,
+                    "translated_image_url": null
+                });
+                let mut store = state.data.lock().map_err(|_| "State locked.")?;
+                if let Some(k) = store.keys.iter_mut().find(|k| k.id == key_meta.id) {
+                    k.requests_count += 1;
+                    k.success_count += 1;
+                    k.status = "active".into();
+                    k.last_used_at = Some(Utc::now().to_rfc3339());
+                    k.last_error = None;
+                    k.cooldown_until = None;
+                }
+                store.quota_cooldowns.remove(&fp);
+                store.cache.insert(cache_key, result.clone());
+                store.usage.push(UsageEntry {
+                    user_id,
+                    provider: key_meta.provider,
+                    input_tokens: in_tok,
+                    output_tokens: out_tok,
+                    translated_pages: 1,
+                    cache_hit: false,
+                    success: true,
+                    day: Utc::now().format("%m/%d").to_string(),
+                });
+                save_store(&state.store_path, &store);
+                return Ok(result);
+            }
+            Err((code, msg)) => {
+                last_err = msg.clone();
+                let mut store = state.data.lock().map_err(|_| "State locked.")?;
+                if let Some(k) = store.keys.iter_mut().find(|k| k.id == key_meta.id) {
+                    k.requests_count += 1;
+                    k.failure_count += 1;
+                    k.last_error = Some(msg.clone());
+                    match code {
+                        Some(401) => k.status = "invalid".into(),
+                        Some(403) => k.status = "forbidden".into(),
+                        Some(429) => {
+                            k.status = "rate_limited".into();
+                            let until = (Utc::now() + Duration::seconds(60)).to_rfc3339();
+                            k.cooldown_until = Some(until.clone());
+                            store.quota_cooldowns.insert(fp.clone(), until);
+                            exhausted_groups.insert(fp.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                store.usage.push(UsageEntry {
+                    user_id: user_id.clone(),
+                    provider: key_meta.provider,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    translated_pages: 0,
+                    cache_hit: false,
+                    success: false,
+                    day: Utc::now().format("%m/%d").to_string(),
+                });
+                save_store(&state.store_path, &store);
+                if code == Some(400) || !rotation_enabled {
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "success": false,
+        "page_id": page_id,
+        "comic_id": comic_id,
+        "chapter_id": chapter_id,
+        "source_language": source_language,
+        "target_language": target_language,
+        "cache_hit": false,
+        "cache_scope": "private",
+        "bubbles": [],
+        "original_image_url": image_url,
+        "error_message": last_err
+    }))
+}
+
+#[tauri::command]
+pub fn local_get_dashboard(state: State<'_, BackendState>, user_id: String) -> Result<Value, String> {
+    let store = state.data.lock().map_err(|_| "State locked.")?;
+    let rows: Vec<&UsageEntry> = store.usage.iter().filter(|u| u.user_id == user_id).collect();
+    let total_req = rows.len() as i64;
+    let ok_req = rows.iter().filter(|r| r.success && !r.cache_hit).count() as i64;
+    let fail_req = rows.iter().filter(|r| !r.success).count() as i64;
+    let cache_hits = rows.iter().filter(|r| r.cache_hit).count() as i64;
+    let pages: i64 = rows.iter().map(|r| r.translated_pages).sum();
+    let in_tok: i64 = rows.iter().map(|r| r.input_tokens).sum();
+    let out_tok: i64 = rows.iter().map(|r| r.output_tokens).sum();
+    let rate = if total_req > 0 { ((cache_hits as f64 / total_req as f64) * 1000.0).round() / 10.0 } else { 0.0 };
+
+    let mut day_map: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    for r in &rows {
+        let e = day_map.entry(r.day.clone()).or_insert((0, 0, 0));
+        e.0 += r.translated_pages;
+        if r.cache_hit { e.1 += 1; }
+        e.2 += r.input_tokens + r.output_tokens;
+    }
+    let mut trend: Vec<Value> = day_map
+        .into_iter()
+        .map(|(day, (p, c, t))| json!({ "day": day, "pages": p, "cache_hits": c, "tokens": t }))
+        .collect();
+    trend.sort_by(|a, b| a["day"].as_str().cmp(&b["day"].as_str()));
+
+    let providers: Vec<Value> = ["gemini", "openrouter", "groq", "local"]
+        .into_iter()
+        .map(|pid| {
+            let pr: Vec<&&UsageEntry> = rows.iter().filter(|r| r.provider == pid).collect();
+            json!({
+                "provider": pid,
+                "display_name": if pid == "local" { "Local Engine" } else { pid },
+                "requests": pr.len(),
+                "successful": pr.iter().filter(|r| r.success).count(),
+                "failed": pr.iter().filter(|r| !r.success).count(),
+                "input_tokens": pr.iter().map(|r| r.input_tokens).sum::<i64>(),
+                "output_tokens": pr.iter().map(|r| r.output_tokens).sum::<i64>(),
+                "translated_pages": pr.iter().map(|r| r.translated_pages).sum::<i64>(),
+                "quota_note": "Quota information unavailable — showing locally observed usage."
+            })
+        })
+        .collect();
+
+    let keys: Vec<Value> = store
+        .keys
+        .iter()
+        .filter(|k| k.user_id == user_id)
+        .map(|k| json!({
+            "id": k.id,
+            "provider": k.provider,
+            "key_name": k.key_name,
+            "masked_key": k.masked_key,
+            "status": k.status,
+            "priority": k.priority,
+            "requests_made": k.requests_count,
+            "cooldown_active": is_cooldown_active(&k.cooldown_until),
+            "quota_note": "Locally observed usage."
+        }))
+        .collect();
+
+    Ok(json!({
+        "summary": {
+            "total_translated_pages": pages,
+            "total_requests": total_req,
+            "successful_requests": ok_req,
+            "failed_requests": fail_req,
+            "cache_hits": cache_hits,
+            "cache_misses": (total_req - cache_hits).max(0),
+            "cache_hit_rate": rate,
+            "estimated_input_tokens": in_tok,
+            "estimated_output_tokens": out_tok,
+            "estimated_total_tokens": in_tok + out_tok,
+            "local_translations_completed": 0,
+            "shared_cache_entries": store.cache.len()
+        },
+        "quota_transparency": {
+            "has_official_quota": false,
+            "label": "Locally observed usage",
+            "message": "Quota information unavailable from provider APIs. Showing your locally observed usage."
+        },
+        "providers": providers,
+        "keys": keys,
+        "daily_trend": trend
+    }))
+}
