@@ -25,6 +25,7 @@ export const ExploreScreen: React.FC = () => {
   const route = useRoute<any>();
   const [query, setQuery] = useState('');
   const [comicType, setComicType] = useState('All');
+  const [source, setSource] = useState<'all' | 'online' | 'local'>('all');
   const [genre, setGenre] = useState<string | undefined>(route.params?.initialGenre);
   const [comics, setComics] = useState<Comic[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,12 +43,13 @@ export const ExploreScreen: React.FC = () => {
         q: query.trim() || undefined,
         comic_type: comicType === 'All' ? undefined : comicType,
         genre,
+        source,
       });
       setComics(res.comics);
     } finally {
       setLoading(false);
     }
-  }, [query, comicType, genre]);
+  }, [query, comicType, genre, source]);
 
   useEffect(() => {
     const t = setTimeout(fetchList, 200);
@@ -73,6 +75,12 @@ export const ExploreScreen: React.FC = () => {
               <Ionicons name="close-circle" size={18} color={colors.inkSubtle} />
             </TouchableOpacity>
           ) : null}
+        </View>
+
+        <View style={styles.filterRow}>
+          <PillChip label="All Sources" tone="sakura" active={source === 'all'} onPress={() => setSource('all')} />
+          <PillChip label="Online · MangaDex" tone="sakura" active={source === 'online'} onPress={() => setSource('online')} />
+          <PillChip label="Samples" tone="sakura" active={source === 'local'} onPress={() => setSource('local')} />
         </View>
 
         <View style={styles.filterRow}>

@@ -15,6 +15,7 @@ const TYPES = ['All', 'Manga', 'Manhwa', 'Manhua'];
 export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
   const [query, setQuery] = useState('');
   const [comicType, setComicType] = useState('All');
+  const [source, setSource] = useState<'all' | 'online' | 'local'>('all');
   const [genre, setGenre] = useState<string | undefined>(initialGenre);
   const [comics, setComics] = useState<Comic[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,25 +33,48 @@ export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
           q: query.trim() || undefined,
           comic_type: comicType === 'All' ? undefined : comicType,
           genre,
-        });
+          source,
+        } as any);
         if (active) setComics(res.comics);
       } finally {
         if (active) setLoading(false);
       }
-    }, 180);
+    }, 260);
     return () => {
       active = false;
       clearTimeout(t);
     };
-  }, [query, comicType, genre]);
+  }, [query, comicType, genre, source]);
 
   return (
     <div className="space-y-6 pb-8">
       <div>
-        <h1 className="text-3xl font-black text-ink">Explore Library</h1>
+        <h1 className="text-3xl font-black text-ink">Explore Webtoons</h1>
         <p className="text-sm font-semibold text-ink-muted">
-          Search across manga, manhwa, and manhua ready for instant AI translation.
+          Live online catalog powered by MangaDex plus your featured KawaiiToon samples.
         </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            { id: 'all', label: 'All Sources' },
+            { id: 'online', label: 'Online · MangaDex' },
+            { id: 'local', label: 'Samples (AI Ready)' },
+          ] as const
+        ).map((s) => (
+          <button
+            key={s.id}
+            onClick={() => setSource(s.id)}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold transition ${
+              source === s.id
+                ? 'bg-sakura text-white shadow-sm'
+                : 'bg-sakura-soft text-sakura-deep'
+            }`}
+          >
+            {s.label}
+          </button>
+        ))}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">

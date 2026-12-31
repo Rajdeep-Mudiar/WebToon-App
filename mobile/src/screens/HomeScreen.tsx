@@ -128,7 +128,7 @@ export const HomeScreen: React.FC = () => {
 
         {/* Popular Row */}
         <SectionHeader
-          title="Popular"
+          title="Popular Online & Featured"
           actionLabel="See all"
           onAction={() => navigation.navigate('Explore')}
         />

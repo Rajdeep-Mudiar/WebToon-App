@@ -103,7 +103,7 @@ export const HomePage: React.FC<Props> = ({ user, onOpenComic, onNavigate }) => 
       {/* Popular Grid */}
       <div>
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-xl font-black text-ink">Popular Series</h2>
+          <h2 className="text-xl font-black text-ink">Popular Online &amp; Featured</h2>
           <button
             onClick={() => onNavigate('explore')}
             className="text-xs font-extrabold text-violet hover:underline flex items-center gap-1"
@@ -112,7 +112,7 @@ export const HomePage: React.FC<Props> = ({ user, onOpenComic, onNavigate }) => 
           </button>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
-          {comics.map((c) => (
+          {comics.slice(0, 12).map((c) => (
             <motion.div
               key={c.id}
               whileHover={{ y: -4 }}

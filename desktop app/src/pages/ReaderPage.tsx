@@ -57,6 +57,7 @@ export const ReaderPage: React.FC<Props> = ({
   const [translatingId, setTranslatingId] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [showTech, setShowTech] = useState(false);
+  const [webtoonScroll, setWebtoonScroll] = useState(chapterId.startsWith('mdx-ch:'));
 
   const [selectedBubble, setSelectedBubble] = useState<TranslatedBubble | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -198,6 +199,14 @@ export const ReaderPage: React.FC<Props> = ({
 
         <div className="flex items-center gap-2 shrink-0">
           <button
+            onClick={() => setWebtoonScroll((v) => !v)}
+            className={`px-3 py-1.5 rounded-full text-xs font-extrabold transition ${
+              webtoonScroll ? 'bg-sakura-soft text-sakura-deep' : 'clay-btn-secondary'
+            }`}
+          >
+            {webtoonScroll ? 'Webtoon Scroll' : 'Single Page'}
+          </button>
+          <button
             disabled={pageIdx === 0}
             onClick={() => setPageIdx((i) => Math.max(0, i - 1))}
             className="clay-btn-secondary px-3 py-1.5 text-xs font-extrabold disabled:opacity-40 flex items-center gap-1"
@@ -263,46 +272,60 @@ export const ReaderPage: React.FC<Props> = ({
             </div>
           )}
 
-          <div
-            className={`grid gap-5 w-full ${
-              displayMode === 'bilingual' && currentRes?.success ? 'grid-cols-1 2xl:grid-cols-2' : 'place-items-center'
-            }`}
-          >
-            <div className="relative max-w-[680px] w-full rounded-2xl overflow-hidden shadow-md border border-violet-soft bg-white">
-              <img
-                src={mediaUrl(showTranslatedImg ? currentRes!.translated_image_url : currentPage.image_url)}
-                alt={`Page ${currentPage.page_number}`}
-                className="w-full h-auto block"
-              />
-              {displayMode === 'bubble_overlay' &&
-                currentRes?.success &&
-                currentRes.bubbles.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => setSelectedBubble(b)}
-                    style={{
-                      left: `${(b.bbox.x / currentPage.width) * 100}%`,
-                      top: `${(b.bbox.y / currentPage.height) * 100}%`,
-                      width: `${(b.bbox.w / currentPage.width) * 100}%`,
-                      height: `${(b.bbox.h / currentPage.height) * 100}%`,
-                    }}
-                    className="absolute bg-white/95 hover:bg-violet-soft border-2 border-violet-muted rounded-2xl px-2 py-1 flex items-center justify-center text-center text-xs font-extrabold text-ink shadow-sm transition cursor-pointer"
-                  >
-                    <span className="line-clamp-4">{b.translated}</span>
-                  </button>
-                ))}
+          {webtoonScroll ? (
+            <div className="w-full max-w-[740px] flex flex-col items-center gap-1">
+              {chapter.pages.map((pg) => (
+                <img
+                  key={pg.id}
+                  src={mediaUrl(pg.image_url)}
+                  alt={`Page ${pg.page_number}`}
+                  loading="lazy"
+                  className="w-full h-auto block rounded-lg shadow-sm bg-white"
+                />
+              ))}
             </div>
-
-            {displayMode === 'bilingual' && currentRes?.success && (
-              <div className="max-w-[680px] w-full rounded-2xl overflow-hidden shadow-md border border-canvas-alt bg-white">
-                <div className="px-3 py-1.5 bg-canvas-alt text-[11px] font-extrabold text-ink-muted">
-                  Original Page
-                </div>
-                <img src={mediaUrl(currentPage.image_url)} alt="Original" className="w-full h-auto block" />
+          ) : (
+            <div
+              className={`grid gap-5 w-full ${
+                displayMode === 'bilingual' && currentRes?.success ? 'grid-cols-1 2xl:grid-cols-2' : 'place-items-center'
+              }`}
+            >
+              <div className="relative max-w-[680px] w-full rounded-2xl overflow-hidden shadow-md border border-violet-soft bg-white">
+                <img
+                  src={mediaUrl(showTranslatedImg ? currentRes!.translated_image_url : currentPage.image_url)}
+                  alt={`Page ${currentPage.page_number}`}
+                  className="w-full h-auto block"
+                />
+                {displayMode === 'bubble_overlay' &&
+                  currentRes?.success &&
+                  currentRes.bubbles.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setSelectedBubble(b)}
+                      style={{
+                        left: `${(b.bbox.x / currentPage.width) * 100}%`,
+                        top: `${(b.bbox.y / currentPage.height) * 100}%`,
+                        width: `${(b.bbox.w / currentPage.width) * 100}%`,
+                        height: `${(b.bbox.h / currentPage.height) * 100}%`,
+                      }}
+                      className="absolute bg-white/95 hover:bg-violet-soft border-2 border-violet-muted rounded-2xl px-2 py-1 flex items-center justify-center text-center text-xs font-extrabold text-ink shadow-sm transition cursor-pointer"
+                    >
+                      <span className="line-clamp-4">{b.translated}</span>
+                    </button>
+                  ))}
               </div>
-            )}
-          </div>
+
+              {displayMode === 'bilingual' && currentRes?.success && (
+                <div className="max-w-[680px] w-full rounded-2xl overflow-hidden shadow-md border border-canvas-alt bg-white">
+                  <div className="px-3 py-1.5 bg-canvas-alt text-[11px] font-extrabold text-ink-muted">
+                    Original Page
+                  </div>
+                  <img src={mediaUrl(currentPage.image_url)} alt="Original" className="w-full h-auto block" />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Controls & Dialogue Inspector */}

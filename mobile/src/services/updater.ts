@@ -7,7 +7,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Linking, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 
-export const CURRENT_APP_VERSION = '1.0.2';
+export const CURRENT_APP_VERSION = '1.0.3';
 export const GITHUB_REPO = 'Rajdeep-Mudiar/WebToon-App';
 
 const AUTO_CHECK_KEY = 'kawaiitoon_auto_check_updates';

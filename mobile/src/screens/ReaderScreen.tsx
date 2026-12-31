@@ -65,6 +65,7 @@ export const ReaderScreen: React.FC = () => {
   const [translations, setTranslations] = useState<Record<string, PageTranslationResult>>({});
   const [translatingPageId, setTranslatingPageId] = useState<string | null>(null);
   const [showTechDetail, setShowTechDetail] = useState(false);
+  const [webtoonScroll, setWebtoonScroll] = useState(chapterId.startsWith('mdx-ch:'));
 
   // Sheets & Modals
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -237,11 +238,11 @@ export const ReaderScreen: React.FC = () => {
           </Text>
         </View>
         <TouchableOpacity
-          onPress={() => setDisplayMode(displayMode === 'original' ? 'bubble_overlay' : 'original')}
+          onPress={() => setWebtoonScroll((v) => !v)}
           style={styles.hudPill}
         >
           <Text style={styles.hudPillText}>
-            {displayMode === 'original' ? 'ORIG' : targetLang.toUpperCase()}
+            {webtoonScroll ? 'SCROLL' : displayMode === 'original' ? 'ORIG' : targetLang.toUpperCase()}
           </Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => setSheetOpen(true)} style={[styles.hudCircle, { marginLeft: 8 }]}>
@@ -297,6 +298,18 @@ export const ReaderScreen: React.FC = () => {
         ) : null}
 
         {/* Comic Image Surface */}
+        {webtoonScroll ? (
+          <View style={{ width: pageRenderW, backgroundColor: colors.white }}>
+            {chapter.pages.map((pg) => (
+              <Image
+                key={pg.id}
+                source={toImageSource(pg.image_url)}
+                style={{ width: pageRenderW, height: pageRenderW * 1.45, backgroundColor: colors.surfaceMuted }}
+                resizeMode="contain"
+              />
+            ))}
+          </View>
+        ) : (
         <View style={{ width: pageRenderW, height: pageRenderH, backgroundColor: colors.white }}>
           <Image
             source={toImageSource(
@@ -336,6 +349,7 @@ export const ReaderScreen: React.FC = () => {
               );
             })}
         </View>
+        )}
 
         {/* Bilingual original image preview below translated */}
         {displayMode === 'bilingual' && currentResult?.success ? (

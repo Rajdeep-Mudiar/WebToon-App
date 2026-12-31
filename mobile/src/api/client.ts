@@ -17,6 +17,13 @@ import {
   BUNDLED_PAGE_BUBBLES,
   DEFAULT_GLOSSARIES,
 } from '../data/bundledComics';
+import {
+  getOnlineChapterPages,
+  getOnlineComicDetail,
+  isOnlineChapterId,
+  isOnlineComicId,
+  searchOnlineComics,
+} from '../services/onlineCatalog';
 import type {
   APIKeyItem,
   ChapterDetail,
@@ -281,27 +288,51 @@ export const api = {
   },
 
   // Comics
-  listComics: async (params?: { q?: string; comic_type?: string; genre?: string; featured?: boolean }) => {
+  listComics: async (params?: {
+    q?: string;
+    comic_type?: string;
+    genre?: string;
+    featured?: boolean;
+    source?: 'all' | 'online' | 'local';
+  }) => {
+    const src = params?.source || 'all';
     if (useBuiltin()) {
       const bm = new Set(await readBookmarks());
-      let list = BUNDLED_COMICS.map((c) => ({ ...c, bookmarked: bm.has(c.id) }));
-      if (params?.comic_type && params.comic_type !== 'All') {
-        list = list.filter((c) => c.comic_type.toLowerCase() === params.comic_type!.toLowerCase());
+      let localList: Comic[] = [];
+      if (src !== 'online') {
+        localList = BUNDLED_COMICS.map((c) => ({ ...c, bookmarked: bm.has(c.id) }));
+        if (params?.comic_type && params.comic_type !== 'All') {
+          localList = localList.filter((c) => c.comic_type.toLowerCase() === params.comic_type!.toLowerCase());
+        }
+        if (params?.q) {
+          const ql = params.q.toLowerCase();
+          localList = localList.filter(
+            (c) =>
+              c.title.toLowerCase().includes(ql) ||
+              c.authors.toLowerCase().includes(ql) ||
+              c.synopsis.toLowerCase().includes(ql)
+          );
+        }
+        if (params?.genre) {
+          const gl = params.genre.toLowerCase();
+          localList = localList.filter((c) => c.genres.some((g) => g.toLowerCase() === gl));
+        }
       }
-      if (params?.q) {
-        const ql = params.q.toLowerCase();
-        list = list.filter(
-          (c) =>
-            c.title.toLowerCase().includes(ql) ||
-            c.authors.toLowerCase().includes(ql) ||
-            c.synopsis.toLowerCase().includes(ql)
-        );
+      let onlineList: Comic[] = [];
+      if (src !== 'local' && !params?.genre) {
+        try {
+          onlineList = (
+            await searchOnlineComics({
+              q: params?.q,
+              comic_type: params?.comic_type,
+              limit: src === 'online' ? 20 : 12,
+            })
+          ).map((c) => ({ ...c, bookmarked: bm.has(c.id) }));
+        } catch {
+          onlineList = [];
+        }
       }
-      if (params?.genre) {
-        const gl = params.genre.toLowerCase();
-        list = list.filter((c) => c.genres.some((g) => g.toLowerCase() === gl));
-      }
-      return { comics: list };
+      return { comics: [...onlineList, ...localList] };
     }
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
@@ -312,6 +343,11 @@ export const api = {
   },
 
   getComicDetail: async (comicId: string) => {
+    if (isOnlineComicId(comicId)) {
+      const bm = new Set(await readBookmarks());
+      const comic = await getOnlineComicDetail(comicId);
+      return { comic: { ...comic, bookmarked: bm.has(comic.id) } };
+    }
     if (useBuiltin()) {
       const bm = new Set(await readBookmarks());
       const found = BUNDLED_COMICS.find((c) => c.id === comicId || c.slug === comicId);
@@ -322,6 +358,10 @@ export const api = {
   },
 
   getChapter: async (chapterId: string) => {
+    if (isOnlineChapterId(chapterId)) {
+      const chapter = await getOnlineChapterPages(chapterId);
+      return { chapter };
+    }
     if (useBuiltin()) {
       const ch = BUNDLED_CHAPTERS[chapterId];
       if (!ch) throw new ApiError('Chapter not found.', 404);
@@ -532,6 +572,22 @@ export const api = {
     mode?: string;
     force_refresh?: boolean;
   }) => {
+    if (payload.page_id.startsWith('mdx-p:') && useBuiltin()) {
+      return {
+        success: false,
+        page_id: payload.page_id,
+        comic_id: '',
+        chapter_id: '',
+        source_language: payload.source_language || 'auto',
+        target_language: payload.target_language,
+        cache_hit: false,
+        cache_scope: 'private',
+        bubbles: [],
+        original_image_url: '',
+        error_message:
+          'This online chapter is already readable! To run AI OCR bubble replacement on external images, switch to Custom Server mode with PaddleOCR enabled.',
+      } as PageTranslationResult;
+    }
     if (useBuiltin() && nativeBackend) {
       const ch = Object.values(BUNDLED_CHAPTERS).find((c) =>
         c.pages.some((p) => p.id === payload.page_id)
