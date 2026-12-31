@@ -37,7 +37,21 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Check signing key availability
+        id: signing
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            echo "has_key=false" >> $env:GITHUB_OUTPUT
+            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY secret not set; building Windows installers without updater signature."
+          } else {
+            echo "has_key=true" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Build, sign, and publish GitHub Release with latest.json
+        if: steps.signing.outputs.has_key == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,4 +63,26 @@ jobs:
           releaseName: 'KawaiiToon Desktop v__VERSION__'
           releaseBody: 'Download the latest KawaiiToon desktop installer. Your local preferences are preserved automatically.'
           releaseDraft: false
+          prerelease: false
+
+      - name: Build Windows installers (no updater signing key yet)
+        if: steps.signing.outputs.has_key == 'false'
+        shell: pwsh
+        run: |
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Path "src-tauri\tauri.unsigned.conf.json" -Encoding utf8
+          npx tauri build --config "src-tauri\tauri.unsigned.conf.json"
+          Remove-Item -Force "src-tauri\tauri.unsigned.conf.json" -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          Get-ChildItem "src-tauri\target\release\bundle" -Recurse -Include "*.exe","*.msi" | Copy-Item -Destination "release-assets\" -Force
+          Get-ChildItem "release-assets"
+
+      - name: Publish GitHub Release (Windows installers)
+        if: steps.signing.outputs.has_key == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: 'desktop app/release-assets/*'
+          name: 'KawaiiToon Desktop ${{ github.ref_name }}'
+          body: 'Download the KawaiiToon Windows desktop installer (.exe or .msi).'
+          generate_release_notes: true
+          draft: false
           prerelease: false
