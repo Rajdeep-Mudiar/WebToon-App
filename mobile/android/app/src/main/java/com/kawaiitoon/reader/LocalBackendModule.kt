@@ -791,6 +791,215 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
 
     private class ProviderHttpException(val code: Int, message: String) : Exception(message)
 
+    private fun isAllowedMangaDexImageUrl(urlStr: String): Boolean {
+        if (!urlStr.startsWith("https://")) return false
+        return try {
+            val host = URL(urlStr).host.lowercase(Locale.US)
+            host == "uploads.mangadex.org" || host.endsWith(".mangadex.network") || host.endsWith(".mangadex.org")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun langDisplayName(code: String): String = when (code.trim().lowercase(Locale.US)) {
+        "auto", "" -> "the detected language"
+        "en" -> "English"
+        "hi" -> "Hindi"
+        "as" -> "Assamese"
+        "bn" -> "Bengali"
+        "ja" -> "Japanese"
+        "ko" -> "Korean"
+        "zh", "zh-cn", "zh-hans" -> "Simplified Chinese"
+        "zh-tw", "zh-hk", "zh-hant" -> "Traditional Chinese"
+        "es" -> "Spanish"
+        "fr" -> "French"
+        "de" -> "German"
+        "pt" -> "Portuguese"
+        "pt-br" -> "Brazilian Portuguese"
+        "ru" -> "Russian"
+        "id" -> "Indonesian"
+        "th" -> "Thai"
+        "vi" -> "Vietnamese"
+        "ar" -> "Arabic"
+        "it" -> "Italian"
+        else -> code
+    }
+
+    private fun friendlyProviderStatus(provider: String, status: Int, body: String): String {
+        val lower = body.lowercase(Locale.US)
+        val pname = when (provider) {
+            "gemini" -> "Google Gemini"
+            "openrouter" -> "OpenRouter"
+            "groq" -> "Groq"
+            else -> provider
+        }
+        return when {
+            status == 401 -> "Your $pname API key is invalid. Please update it in AI & Keys."
+            status == 403 -> "Your $pname API key lacks permission for this model or request."
+            status == 429 -> "$pname temporarily reached its rate limit. Trying another eligible key or wait a moment."
+            status == 404 -> "The selected $pname model is unavailable right now. Switch to auto or another model."
+            status == 400 && (lower.contains("image") || lower.contains("vision") || lower.contains("multimodal")) ->
+                "The selected $pname model does not support reading comic page images. Try Google Gemini Flash or a vision model."
+            else -> "$pname returned status $status. Please retry shortly."
+        }
+    }
+
+    private fun fetchImageBytes(urlStr: String): Pair<String, String> {
+        if (!isAllowedMangaDexImageUrl(urlStr)) {
+            throw Exception("Unsupported image host.")
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 20000
+                readTimeout = 25000
+                setRequestProperty("User-Agent", "KawaiiToon/1.0 (+https://github.com/Rajdeep-Mudiar/WebToon-App)")
+                setRequestProperty("Referer", "https://mangadex.org/")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw Exception("Image server returned HTTP $code.")
+            }
+            val mime = (conn.contentType ?: "image/jpeg").substringBefore(";").trim().ifEmpty { "image/jpeg" }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            return mime to Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private data class VisionResult(
+        val bubbles: JSONArray,
+        val tokens: Int,
+        val usedModel: String,
+        val detectedLang: String
+    )
+
+    private fun callProviderVisionTranslate(
+        provider: String,
+        apiKey: String,
+        model: String,
+        imageMime: String,
+        imageB64: String,
+        sourceLang: String,
+        targetLang: String,
+        glossary: JSONArray
+    ): VisionResult {
+        val targetName = langDisplayName(targetLang)
+        val sourceName = langDisplayName(sourceLang)
+        val glossaryNote = if (glossary.length() == 0) "" else "\nRespect this glossary:\n$glossary"
+        val sys = "You are a senior comic/webtoon OCR and localization translator. Carefully read EVERY speech bubble, thought bubble, narration box, and important caption visible in the image, in natural reading order. Translate each one from $sourceName into natural, expressive $targetName. Preserve character personalities, emotions, humor, sarcasm, and honorifics where appropriate. Ignore watermarks, page numbers, and pure tiny SFX unless they carry dialogue meaning. For each bubble, provide its tight bounding box on a 0-1000 normalized scale as box_2d: [ymin, xmin, ymax, xmax] where 0 is top/left and 1000 is bottom/right. If there is no dialogue text on the page, return an empty translations array. Return ONLY valid JSON with this exact schema: {\"source_language_detected\":\"en/pt/ja/ko/zh/etc\",\"translations\":[{\"id\":\"bubble_1\",\"original\":\"exact text\",\"translated\":\"natural localization\",\"character\":\"speaker guess\",\"tone\":\"neutral/excited/angry/shocked/etc\",\"box_2d\":[100,200,260,480]}]}$glossaryNote"
+
+        var conn: HttpURLConnection? = null
+        try {
+            val usedModel: String
+            val bodyJson: JSONObject
+            val urlStr: String
+            if (provider == "gemini") {
+                usedModel = if (model.isBlank() || model == "auto") "gemini-2.5-flash" else model
+                urlStr = "https://generativelanguage.googleapis.com/v1beta/models/$usedModel:generateContent"
+                bodyJson = JSONObject().apply {
+                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", "Detect every speech bubble on this comic page and translate it into $targetName. Return only the JSON object."))
+                            put(JSONObject().put("inline_data", JSONObject().put("mime_type", imageMime).put("data", imageB64)))
+                        })
+                    }))
+                    put("generationConfig", JSONObject().put("temperature", 0.25).put("responseMimeType", "application/json"))
+                }
+            } else {
+                val defaultM = if (provider == "openrouter") "google/gemini-2.0-flash-exp:free" else "meta-llama/llama-4-scout-17b-16e-instruct"
+                val useDefault = model.isBlank() || model == "auto" ||
+                    (provider == "groq" && !model.contains("llama-4") && !model.contains("vision")) ||
+                    (provider == "openrouter" && model.contains("llama-3.3-70b-instruct"))
+                usedModel = if (useDefault) defaultM else model
+                urlStr = if (provider == "openrouter") "https://openrouter.ai/api/v1/chat/completions" else "https://api.groq.com/openai/v1/chat/completions"
+                val dataUrl = "data:$imageMime;base64,$imageB64"
+                bodyJson = JSONObject().apply {
+                    put("model", usedModel)
+                    put("temperature", 0.25)
+                    put("response_format", JSONObject().put("type", "json_object"))
+                    put("messages", JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", sys))
+                        put(JSONObject().apply {
+                            put("role", "user")
+                            put("content", JSONArray().apply {
+                                put(JSONObject().put("type", "text").put("text", "Detect every speech bubble on this comic page and translate it into $targetName. Return only the JSON object."))
+                                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", dataUrl)))
+                            })
+                        })
+                    })
+                }
+            }
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 20000
+                readTimeout = 60000
+                setRequestProperty("Content-Type", "application/json")
+                if (provider == "gemini") setRequestProperty("x-goog-api-key", apiKey)
+                else setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson.toString()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val respText = if (stream != null) BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
+            if (code !in 200..299) {
+                throw ProviderHttpException(code, friendlyProviderStatus(provider, code, respText))
+            }
+
+            val data = JSONObject(respText)
+            val rawOut: String
+            val tokens: Int
+            if (provider == "gemini") {
+                rawOut = data.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).optString("text")
+                val u = data.optJSONObject("usageMetadata")
+                tokens = (u?.optInt("promptTokenCount") ?: 0) + (u?.optInt("candidatesTokenCount") ?: 0)
+            } else {
+                rawOut = data.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                val u = data.optJSONObject("usage")
+                tokens = (u?.optInt("prompt_tokens") ?: 0) + (u?.optInt("completion_tokens") ?: 0)
+            }
+
+            val parsed = JSONObject(extractJsonObject(rawOut))
+            val detected = parsed.optString("source_language_detected", sourceLang)
+            val trList = parsed.getJSONArray("translations")
+            val merged = JSONArray()
+            for (i in 0 until trList.length()) {
+                val item = trList.getJSONObject(i)
+                val trText = item.optString("translated").trim()
+                if (trText.isEmpty()) continue
+                val origText = item.optString("original").trim()
+                val arr = item.optJSONArray("box_2d")
+                val (x, y, w, h) = if (arr != null && arr.length() == 4) {
+                    val ymin = arr.optDouble(0, 0.0).coerceIn(0.0, 990.0)
+                    val xmin = arr.optDouble(1, 0.0).coerceIn(0.0, 990.0)
+                    val ymax = arr.optDouble(2, ymin + 80.0).coerceIn(ymin + 25.0, 1000.0)
+                    val xmax = arr.optDouble(3, xmin + 140.0).coerceIn(xmin + 40.0, 1000.0)
+                    intArrayOf(Math.round(xmin).toInt(), Math.round(ymin).toInt(), Math.round(xmax - xmin).toInt(), Math.round(ymax - ymin).toInt())
+                } else {
+                    intArrayOf(100, (80 + i * 140).coerceAtMost(820), 340, 110)
+                }
+                val bid = item.optString("id").trim().ifEmpty { "bubble_${i + 1}" }
+                merged.put(JSONObject().apply {
+                    put("id", bid)
+                    put("original", origText.ifEmpty { trText })
+                    put("translated", trText)
+                    put("character", item.optString("character", "Speaker"))
+                    put("tone", item.optString("tone", "neutral"))
+                    put("bbox", JSONObject().put("x", x).put("y", y).put("w", w).put("h", h))
+                })
+            }
+            return VisionResult(merged, tokens, usedModel, detected)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     @ReactMethod
     fun translatePage(payloadJson: String, promise: Promise) {
         Thread {
@@ -807,7 +1016,9 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                 val glossary = p.optJSONArray("glossary") ?: JSONArray()
                 val glossaryVer = p.optInt("glossary_version", 1)
                 val forceRefresh = p.optBoolean("force_refresh", false)
-                val cacheKey = "$pageId|$srcLang|$tgtLang|$glossaryVer"
+                val isVision = bubbles.length() == 0 && isAllowedMangaDexImageUrl(imageUrl)
+                val cacheKey = if (isVision) "$pageId|$srcLang|$tgtLang|$glossaryVer|vision-v1"
+                else "$pageId|$srcLang|$tgtLang|$glossaryVer"
 
                 if (!forceRefresh) {
                     synchronized(lock) {
@@ -887,14 +1098,12 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                     }.toString())
                 }
 
-                val exhausted = mutableSetOf<String>()
-                var lastErr = "All configured providers are currently unavailable."
-                for (c in candidates) {
-                    if (respectGroups && exhausted.contains(c.fp)) continue
+                val visionImg: Pair<String, String>? = if (isVision) {
                     try {
-                        val (merged, tokens, usedModel) = callProviderTranslate(c.provider, c.rawKey, c.model, bubbles, srcLang, tgtLang, glossary)
-                        val result = JSONObject().apply {
-                            put("success", true)
+                        fetchImageBytes(imageUrl)
+                    } catch (ex: Exception) {
+                        return@Thread promise.resolve(JSONObject().apply {
+                            put("success", false)
                             put("page_id", pageId)
                             put("comic_id", comicId)
                             put("chapter_id", chapterId)
@@ -902,9 +1111,41 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                             put("target_language", tgtLang)
                             put("cache_hit", false)
                             put("cache_scope", "private")
+                            put("bubbles", JSONArray())
+                            put("original_image_url", imageUrl)
+                            put("error_message", "Could not load the comic page image for translation. ${ex.message ?: ""}")
+                        }.toString())
+                    }
+                } else null
+
+                val exhausted = mutableSetOf<String>()
+                var lastErr = "All configured providers are currently unavailable."
+                for (c in candidates) {
+                    if (respectGroups && exhausted.contains(c.fp)) continue
+                    try {
+                        val vr = if (visionImg != null) {
+                            callProviderVisionTranslate(c.provider, c.rawKey, c.model, visionImg.first, visionImg.second, srcLang, tgtLang, glossary)
+                        } else {
+                            val (m, t, um) = callProviderTranslate(c.provider, c.rawKey, c.model, bubbles, srcLang, tgtLang, glossary)
+                            VisionResult(m, t, um, srcLang)
+                        }
+                        val merged = vr.bubbles
+                        val tokens = vr.tokens
+                        val usedModel = vr.usedModel
+                        val detectedLang = vr.detectedLang
+                        val result = JSONObject().apply {
+                            put("success", true)
+                            put("page_id", pageId)
+                            put("comic_id", comicId)
+                            put("chapter_id", chapterId)
+                            put("source_language", detectedLang)
+                            put("target_language", tgtLang)
+                            put("cache_hit", false)
+                            put("cache_scope", "private")
                             put("provider", c.provider)
                             put("model", usedModel)
-                            put("ocr_engine", "bundled-bubble-index")
+                            put("ocr_engine", if (isVision) "ai-vision-ocr" else "bundled-bubble-index")
+                            if (isVision) put("coord_space", "norm1000")
                             put("bubbles", merged)
                             put("original_image_url", imageUrl)
                         }
@@ -981,7 +1222,7 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                             s.put("usage", usage)
                             saveStore(s)
                         }
-                        if (ex.code == 400 || !rotationEnabled) break
+                        if ((ex.code == 400 && !isVision) || !rotationEnabled) break
                     } catch (ex: Exception) {
                         lastErr = ex.message ?: "Translation request failed."
                         if (!rotationEnabled) break

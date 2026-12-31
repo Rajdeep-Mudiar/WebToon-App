@@ -896,6 +896,262 @@ async fn call_provider_translate(
     Ok((merged, in_tok, out_tok, used_model))
 }
 
+fn lang_display_name(code: &str) -> &str {
+    match code.trim().to_lowercase().as_str() {
+        "auto" | "" => "the detected language",
+        "en" => "English",
+        "hi" => "Hindi",
+        "as" => "Assamese",
+        "bn" => "Bengali",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "zh" | "zh-cn" | "zh-hans" => "Simplified Chinese",
+        "zh-tw" | "zh-hk" | "zh-hant" => "Traditional Chinese",
+        "es" => "Spanish",
+        "fr" => "French",
+        "de" => "German",
+        "pt" => "Portuguese",
+        "pt-br" => "Brazilian Portuguese",
+        "ru" => "Russian",
+        "id" => "Indonesian",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "ar" => "Arabic",
+        "it" => "Italian",
+        _ => code,
+    }
+}
+
+fn friendly_provider_status(provider: &str, status: u16, body: &str) -> String {
+    let lower = body.to_lowercase();
+    let pname = match provider {
+        "gemini" => "Google Gemini",
+        "openrouter" => "OpenRouter",
+        "groq" => "Groq",
+        _ => provider,
+    };
+    match status {
+        401 => format!("Your {} API key is invalid. Please update it in AI & Keys.", pname),
+        403 => format!("Your {} API key lacks permission for this model or request.", pname),
+        429 => format!("{} temporarily reached its rate limit. Trying another eligible key or wait a moment.", pname),
+        404 => format!("The selected {} model is unavailable right now. Switch to auto or another model.", pname),
+        400 if lower.contains("image") || lower.contains("vision") || lower.contains("multimodal") => {
+            format!("The selected {} model does not support reading comic page images. Try Google Gemini Flash or a vision model.", pname)
+        }
+        _ => format!("{} returned status {}. Please retry shortly.", pname, status),
+    }
+}
+
+async fn fetch_image_bytes(url: &str) -> Result<(String, String), String> {
+    if !is_allowed_mangadex_image_url(url) {
+        return Err("Unsupported image host.".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .user_agent("KawaiiToon/1.0 (+https://github.com/Rajdeep-Mudiar/WebToon-App)")
+        .build()
+        .map_err(|e| format!("Network client error: {}", e))?;
+    let resp = client
+        .get(url)
+        .header("Referer", "https://mangadex.org/")
+        .send()
+        .await
+        .map_err(|e| format!("Image load failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Image server returned HTTP {}.", resp.status().as_u16()));
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp.bytes().await.map_err(|e| format!("Read failed: {}", e))?;
+    Ok((content_type, B64.encode(bytes)))
+}
+
+async fn call_provider_vision_translate(
+    provider: &str,
+    api_key: &str,
+    model: &str,
+    image_mime: &str,
+    image_b64: &str,
+    source_language: &str,
+    target_language: &str,
+    glossary: &[Value],
+) -> Result<(Vec<Value>, i64, i64, String, String), (Option<u16>, String)> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|_| (None, "Could not create HTTP client.".to_string()))?;
+
+    let target_name = lang_display_name(target_language);
+    let source_name = lang_display_name(source_language);
+    let glossary_note = if glossary.is_empty() {
+        String::new()
+    } else {
+        format!("\nRespect this glossary:\n{}", json!(glossary))
+    };
+
+    let sys = format!(
+        "You are a senior comic/webtoon OCR and localization translator. Carefully read EVERY speech bubble, thought bubble, narration box, and important caption visible in the image, in natural reading order. Translate each one from {} into natural, expressive {}. Preserve character personalities, emotions, humor, sarcasm, and honorifics where appropriate. Ignore watermarks, page numbers, and pure tiny SFX unless they carry dialogue meaning. For each bubble, provide its tight bounding box on a 0-1000 normalized scale as box_2d: [ymin, xmin, ymax, xmax] where 0 is top/left and 1000 is bottom/right. If there is no dialogue text on the page, return an empty translations array. Return ONLY valid JSON with this exact schema: {{\"source_language_detected\":\"en/pt/ja/ko/zh/etc\",\"translations\":[{{\"id\":\"bubble_1\",\"original\":\"exact text\",\"translated\":\"natural localization\",\"character\":\"speaker guess\",\"tone\":\"neutral/excited/angry/shocked/etc\",\"box_2d\":[100,200,260,480]}}]}}{}",
+        source_name, target_name, glossary_note
+    );
+
+    let (raw_text, in_tok, out_tok, used_model) = match provider {
+        "gemini" => {
+            let m = if model.is_empty() || model == "auto" {
+                "gemini-2.5-flash"
+            } else {
+                model
+            };
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+                m
+            );
+            let resp = client
+                .post(&url)
+                .header("x-goog-api-key", api_key)
+                .json(&json!({
+                    "systemInstruction": { "parts": [{ "text": sys }] },
+                    "contents": [{
+                        "role": "user",
+                        "parts": [
+                            { "text": format!("Detect every speech bubble on this comic page and translate it into {}. Return only the JSON object.", target_name) },
+                            { "inline_data": { "mime_type": image_mime, "data": image_b64 } }
+                        ]
+                    }],
+                    "generationConfig": { "temperature": 0.25, "responseMimeType": "application/json" }
+                }))
+                .send()
+                .await
+                .map_err(|_| (None, "Could not reach Google Gemini.".to_string()))?;
+            let status = resp.status().as_u16();
+            if !resp.status().is_success() {
+                let err_body = resp.text().await.unwrap_or_default();
+                return Err((Some(status), friendly_provider_status(provider, status, &err_body)));
+            }
+            let data: Value = resp
+                .json()
+                .await
+                .map_err(|_| (Some(status), "Invalid Gemini response.".into()))?;
+            let text = data["candidates"][0]["content"]["parts"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let it = data["usageMetadata"]["promptTokenCount"].as_i64().unwrap_or(0);
+            let ot = data["usageMetadata"]["candidatesTokenCount"].as_i64().unwrap_or(0);
+            (text, it, ot, m.to_string())
+        }
+        "openrouter" | "groq" => {
+            let (url, default_m) = if provider == "openrouter" {
+                ("https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.0-flash-exp:free")
+            } else {
+                ("https://api.groq.com/openai/v1/chat/completions", "meta-llama/llama-4-scout-17b-16e-instruct")
+            };
+            let m = if model.is_empty()
+                || model == "auto"
+                || (provider == "groq" && !model.contains("llama-4") && !model.contains("vision"))
+                || (provider == "openrouter" && model.contains("llama-3.3-70b-instruct"))
+            {
+                default_m
+            } else {
+                model
+            };
+            let data_url = format!("data:{};base64,{}", image_mime, image_b64);
+            let resp = client
+                .post(url)
+                .bearer_auth(api_key)
+                .json(&json!({
+                    "model": m,
+                    "temperature": 0.25,
+                    "response_format": { "type": "json_object" },
+                    "messages": [
+                        { "role": "system", "content": sys },
+                        {
+                            "role": "user",
+                            "content": [
+                                { "type": "text", "text": format!("Detect every speech bubble on this comic page and translate it into {}. Return only the JSON object.", target_name) },
+                                { "type": "image_url", "image_url": { "url": data_url } }
+                            ]
+                        }
+                    ]
+                }))
+                .send()
+                .await
+                .map_err(|_| (None, format!("Could not reach {}.", provider)))?;
+            let status = resp.status().as_u16();
+            if !resp.status().is_success() {
+                let err_body = resp.text().await.unwrap_or_default();
+                return Err((Some(status), friendly_provider_status(provider, status, &err_body)));
+            }
+            let data: Value = resp
+                .json()
+                .await
+                .map_err(|_| (Some(status), "Invalid provider response.".into()))?;
+            let text = data["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let it = data["usage"]["prompt_tokens"].as_i64().unwrap_or(0);
+            let ot = data["usage"]["completion_tokens"].as_i64().unwrap_or(0);
+            (text, it, ot, m.to_string())
+        }
+        _ => return Err((Some(400), format!("Unsupported provider: {}", provider))),
+    };
+
+    let parsed: Value = serde_json::from_str(extract_json_object(&raw_text))
+        .map_err(|_| (Some(500), "The AI returned an incomplete response format. Please retry.".into()))?;
+    let detected = parsed["source_language_detected"]
+        .as_str()
+        .unwrap_or(source_language)
+        .to_string();
+    let list = parsed["translations"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| (Some(500), "Missing translations list in AI response.".into()))?;
+
+    let mut merged = Vec::new();
+    for (idx, it) in list.iter().enumerate() {
+        let tr = it["translated"].as_str().unwrap_or("").trim();
+        if tr.is_empty() {
+            continue;
+        }
+        let orig = it["original"].as_str().unwrap_or("").trim();
+        let coords = it["box_2d"].as_array();
+        let (x, y, w, h) = if let Some(arr) = coords {
+            if arr.len() == 4 {
+                let ymin = arr[0].as_f64().unwrap_or(0.0).clamp(0.0, 990.0);
+                let xmin = arr[1].as_f64().unwrap_or(0.0).clamp(0.0, 990.0);
+                let ymax = arr[2].as_f64().unwrap_or(ymin + 80.0).clamp(ymin + 25.0, 1000.0);
+                let xmax = arr[3].as_f64().unwrap_or(xmin + 140.0).clamp(xmin + 40.0, 1000.0);
+                (xmin.round() as i64, ymin.round() as i64, (xmax - xmin).round() as i64, (ymax - ymin).round() as i64)
+            } else {
+                (100, (80 + idx * 140).min(820) as i64, 340, 110)
+            }
+        } else {
+            (100, (80 + idx * 140).min(820) as i64, 340, 110)
+        };
+        let id = it["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("bubble_{}", idx + 1));
+        merged.push(json!({
+            "id": id,
+            "original": if orig.is_empty() { tr } else { orig },
+            "translated": tr,
+            "character": it["character"].as_str().unwrap_or("Speaker"),
+            "tone": it["tone"].as_str().unwrap_or("neutral"),
+            "bbox": { "x": x, "y": y, "w": w, "h": h }
+        }));
+    }
+    Ok((merged, in_tok, out_tok, used_model, detected))
+}
+
 #[tauri::command]
 pub async fn local_translate_page(
     state: State<'_, BackendState>,
@@ -911,7 +1167,12 @@ pub async fn local_translate_page(
     glossary_version: i32,
     force_refresh: bool,
 ) -> Result<Value, String> {
-    let cache_key = format!("{}|{}|{}|{}", page_id, source_language, target_language, glossary_version);
+    let is_vision = bubbles.is_empty() && is_allowed_mangadex_image_url(&image_url);
+    let cache_key = if is_vision {
+        format!("{}|{}|{}|{}|vision-v1", page_id, source_language, target_language, glossary_version)
+    } else {
+        format!("{}|{}|{}|{}", page_id, source_language, target_language, glossary_version)
+    };
     if !force_refresh {
         let mut store = state.data.lock().map_err(|_| "State locked.")?;
         if let Some(cached) = store.cache.get(&cache_key).cloned() {
@@ -986,6 +1247,29 @@ pub async fn local_translate_page(
         }));
     }
 
+    let vision_img = if is_vision {
+        match fetch_image_bytes(&image_url).await {
+            Ok(pair) => Some(pair),
+            Err(e) => {
+                return Ok(json!({
+                    "success": false,
+                    "page_id": page_id,
+                    "comic_id": comic_id,
+                    "chapter_id": chapter_id,
+                    "source_language": source_language,
+                    "target_language": target_language,
+                    "cache_hit": false,
+                    "cache_scope": "private",
+                    "bubbles": [],
+                    "original_image_url": image_url,
+                    "error_message": format!("Could not load the comic page image for translation. {}", e)
+                }));
+            }
+        }
+    } else {
+        None
+    };
+
     let mut exhausted_groups = HashSet::new();
     let mut last_err = "All configured providers are currently unavailable.".to_string();
 
@@ -994,24 +1278,52 @@ pub async fn local_translate_page(
             continue;
         }
         let model = key_meta.preferred_model.clone().unwrap_or_else(|| "auto".into());
-        match call_provider_translate(&key_meta.provider, &raw_key, &model, &bubbles, &source_language, &target_language, &glossary).await {
-            Ok((translated_bubbles, in_tok, out_tok, used_model)) => {
-                let result = json!({
+        let outcome = if let Some((ref mime, ref b64)) = vision_img {
+            call_provider_vision_translate(
+                &key_meta.provider,
+                &raw_key,
+                &model,
+                mime,
+                b64,
+                &source_language,
+                &target_language,
+                &glossary,
+            )
+            .await
+        } else {
+            call_provider_translate(
+                &key_meta.provider,
+                &raw_key,
+                &model,
+                &bubbles,
+                &source_language,
+                &target_language,
+                &glossary,
+            )
+            .await
+            .map(|(tb, it, ot, um)| (tb, it, ot, um, source_language.clone()))
+        };
+        match outcome {
+            Ok((translated_bubbles, in_tok, out_tok, used_model, detected_lang)) => {
+                let mut result = json!({
                     "success": true,
                     "page_id": page_id,
                     "comic_id": comic_id,
                     "chapter_id": chapter_id,
-                    "source_language": source_language,
+                    "source_language": detected_lang,
                     "target_language": target_language,
                     "cache_hit": false,
                     "cache_scope": "private",
                     "provider": key_meta.provider,
                     "model": used_model,
-                    "ocr_engine": "bundled-bubble-index",
+                    "ocr_engine": if is_vision { "ai-vision-ocr" } else { "bundled-bubble-index" },
                     "bubbles": translated_bubbles,
                     "original_image_url": image_url,
                     "translated_image_url": null
                 });
+                if is_vision {
+                    result["coord_space"] = json!("norm1000");
+                }
                 let mut store = state.data.lock().map_err(|_| "State locked.")?;
                 if let Some(k) = store.keys.iter_mut().find(|k| k.id == key_meta.id) {
                     k.requests_count += 1;
@@ -1067,7 +1379,7 @@ pub async fn local_translate_page(
                     day: Utc::now().format("%m/%d").to_string(),
                 });
                 save_store(&state.store_path, &store);
-                if code == Some(400) || !rotation_enabled {
+                if (code == Some(400) && !is_vision) || !rotation_enabled {
                     break;
                 }
             }
@@ -1102,34 +1414,8 @@ fn is_allowed_mangadex_image_url(url: &str) -> bool {
 
 #[tauri::command]
 pub async fn online_fetch_image(url: String) -> Result<String, String> {
-    if !is_allowed_mangadex_image_url(&url) {
-        return Err("Unsupported image host.".into());
-    }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(25))
-        .user_agent("KawaiiToon/1.0 (+https://github.com/Rajdeep-Mudiar/WebToon-App)")
-        .build()
-        .map_err(|e| format!("Network client error: {}", e))?;
-    let resp = client
-        .get(&url)
-        .header("Referer", "https://mangadex.org/")
-        .send()
-        .await
-        .map_err(|e| format!("Image load failed: {}", e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Image server returned HTTP {}.", resp.status().as_u16()));
-    }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("image/jpeg")
-        .split(';')
-        .next()
-        .unwrap_or("image/jpeg")
-        .to_string();
-    let bytes = resp.bytes().await.map_err(|e| format!("Read failed: {}", e))?;
-    Ok(format!("data:{};base64,{}", content_type, B64.encode(bytes)))
+    let (content_type, b64) = fetch_image_bytes(&url).await?;
+    Ok(format!("data:{};base64,{}", content_type, b64))
 }
 
 #[tauri::command]

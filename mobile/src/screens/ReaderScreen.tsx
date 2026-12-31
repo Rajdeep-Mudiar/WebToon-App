@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
@@ -16,9 +16,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 
-import { api, toImageSource } from '../api/client';
+import { api, getConnectionMode, toImageSource } from '../api/client';
 import type {
   ChapterDetail,
+  ComicPage,
   DisplayMode,
   LanguageOption,
   PageTranslationResult,
@@ -74,6 +75,19 @@ export const ReaderScreen: React.FC = () => {
   const [reportReason, setReportReason] = useState('');
   const [reportSuggestion, setReportSuggestion] = useState('');
   const [chapterQueuePaused, setChapterQueuePaused] = useState(false);
+  const pausedRef = useRef(false);
+  const queueRunningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [queueProgress, setQueueProgress] = useState<{ done: number; total: number } | null>(null);
+  const [pageRatios, setPageRatios] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pausedRef.current = true;
+    };
+  }, []);
 
   const loadChapter = useCallback(async () => {
     setLoading(true);
@@ -106,55 +120,112 @@ export const ReaderScreen: React.FC = () => {
   const currentPage = chapter?.pages[pageIdx];
   const currentResult = currentPage ? translations[currentPage.id] : undefined;
 
-  const runTranslatePage = useCallback(
-    async (pageId: string, forceRefresh = false) => {
-      setTranslatingPageId(pageId);
-      setShowTechDetail(false);
+  const runTranslatePageObj = useCallback(
+    async (pg: ComicPage, forceRefresh = false, silent = false) => {
+      if (!chapter) return null;
+      if (!silent) {
+        setTranslatingPageId(pg.id);
+        setShowTechDetail(false);
+      }
       try {
         const res = await api.translatePage({
-          page_id: pageId,
+          page_id: pg.id,
+          comic_id: comicId || chapter.comic_id,
+          chapter_id: chapter.id,
+          image_url: pg.image_url,
           target_language: targetLang,
           source_language: 'auto',
           mode: engineMode,
           force_refresh: forceRefresh,
         });
-        setTranslations((prev) => ({ ...prev, [pageId]: res }));
-        if (res.success) {
-          showToast(
-            res.cache_hit
-              ? 'Loaded instantly from shared cache!'
-              : `Translated via ${res.provider || 'AI'}!`,
-            'success'
-          );
-          if (autoNext && chapter) {
-            const nextPage = chapter.pages[pageIdx + 1];
-            if (nextPage && !translations[nextPage.id]) {
-              api.translatePage({
-                page_id: nextPage.id,
-                target_language: targetLang,
-                source_language: 'auto',
-                mode: engineMode,
-              }).then((nr) => {
-                if (nr.success) {
-                  setTranslations((p) => ({ ...p, [nextPage.id]: nr }));
-                }
-              }).catch(() => {});
-            }
+        if (!mountedRef.current) return res;
+        setTranslations((prev) => ({ ...prev, [pg.id]: res }));
+        if (!silent) {
+          if (res.success) {
+            const count = res.bubbles.length;
+            showToast(
+              res.cache_hit
+                ? `Loaded page ${pg.page_number} from cache!`
+                : count > 0
+                ? `Translated ${count} bubble${count === 1 ? '' : 's'} via ${res.provider || 'AI'}!`
+                : `No dialogue bubbles detected on page ${pg.page_number}.`,
+              'success'
+            );
+          } else {
+            showToast(res.error_message || 'Translation unavailable.', 'error');
           }
-        } else {
-          showToast(res.error_message || 'Translation unavailable.', 'error');
         }
+        return res;
       } catch (err: any) {
-        showToast(err?.message || 'Translation failed.', 'error');
+        if (!silent && mountedRef.current) {
+          showToast(err?.message || 'Translation failed.', 'error');
+        }
+        return null;
       } finally {
-        setTranslatingPageId(null);
+        if (!silent && mountedRef.current) {
+          setTranslatingPageId((cur) => (cur === pg.id ? null : cur));
+        }
       }
     },
-    [targetLang, engineMode, autoNext, chapter, pageIdx, translations, showToast]
+    [chapter, comicId, targetLang, engineMode, showToast]
+  );
+
+  const runTranslatePage = useCallback(
+    async (pageId: string, forceRefresh = false) => {
+      const pg = chapter?.pages.find((p) => p.id === pageId);
+      if (!pg) return;
+      const res = await runTranslatePageObj(pg, forceRefresh, false);
+      if (res?.success && autoNext && chapter) {
+        const idx = chapter.pages.findIndex((p) => p.id === pageId);
+        const nextPage = idx >= 0 ? chapter.pages[idx + 1] : undefined;
+        if (nextPage && !translations[nextPage.id]) {
+          runTranslatePageObj(nextPage, false, true).catch(() => {});
+        }
+      }
+    },
+    [chapter, runTranslatePageObj, autoNext, translations]
+  );
+
+  const runStandaloneQueue = useCallback(
+    async (startIdx: number) => {
+      if (!chapter || queueRunningRef.current) return;
+      queueRunningRef.current = true;
+      pausedRef.current = false;
+      setChapterQueuePaused(false);
+      const targets = chapter.pages.slice(startIdx);
+      let done = 0;
+      setQueueProgress({ done: 0, total: targets.length });
+      for (const pg of targets) {
+        if (!mountedRef.current || pausedRef.current) break;
+        if (translations[pg.id]?.success) {
+          done += 1;
+          setQueueProgress({ done, total: targets.length });
+          continue;
+        }
+        const r = await runTranslatePageObj(pg, false, true);
+        done += 1;
+        if (mountedRef.current) setQueueProgress({ done, total: targets.length });
+        if (r && !r.success) {
+          if (mountedRef.current) showToast(r.error_message || 'Stopped chapter queue.', 'error');
+          break;
+        }
+      }
+      queueRunningRef.current = false;
+      if (mountedRef.current && !pausedRef.current) {
+        showToast('Chapter translation finished!', 'success');
+      }
+    },
+    [chapter, translations, runTranslatePageObj, showToast]
   );
 
   const handleQueueChapter = async () => {
     if (!chapter) return;
+    if (getConnectionMode() === 'builtin') {
+      showToast(`Translating ${chapter.pages.length - pageIdx} pages in background...`, 'info');
+      setSheetOpen(false);
+      runStandaloneQueue(pageIdx);
+      return;
+    }
     try {
       const res = await api.translateChapter({
         chapter_id: chapter.id,
@@ -163,6 +234,7 @@ export const ReaderScreen: React.FC = () => {
         mode: engineMode,
       });
       setChapterQueuePaused(false);
+      pausedRef.current = false;
       showToast(`Queued ${res.queued} pages in background!`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'Could not queue chapter.', 'error');
@@ -171,6 +243,20 @@ export const ReaderScreen: React.FC = () => {
 
   const handleTogglePauseChapter = async () => {
     if (!chapter) return;
+    if (getConnectionMode() === 'builtin') {
+      if (chapterQueuePaused) {
+        pausedRef.current = false;
+        setChapterQueuePaused(false);
+        showToast('Chapter translation resumed.', 'info');
+        const nextIdx = chapter.pages.findIndex((p, i) => i >= pageIdx && !translations[p.id]?.success);
+        runStandaloneQueue(nextIdx >= 0 ? nextIdx : pageIdx);
+      } else {
+        pausedRef.current = true;
+        setChapterQueuePaused(true);
+        showToast('Chapter translation paused.', 'info');
+      }
+      return;
+    }
     try {
       if (chapterQueuePaused) {
         await api.resumeChapter(chapter.id);
@@ -184,6 +270,43 @@ export const ReaderScreen: React.FC = () => {
     } catch (err: any) {
       showToast(err?.message || 'Action failed.', 'error');
     }
+  };
+
+  const renderOverlays = (pg: ComicPage, res?: PageTranslationResult) => {
+    const showOverlay =
+      res?.success &&
+      res.bubbles.length > 0 &&
+      (displayMode === 'bubble_overlay' ||
+        (displayMode === 'translated' && !res.translated_image_url));
+    if (!showOverlay || !res) return null;
+    const denomX = res.coord_space === 'norm1000' ? 1000 : Math.max(1, pg.width);
+    const denomY = res.coord_space === 'norm1000' ? 1000 : Math.max(1, pg.height);
+    return res.bubbles.map((b) => {
+      const leftPct = (b.bbox.x / denomX) * 100;
+      const topPct = (b.bbox.y / denomY) * 100;
+      const widthPct = Math.max(10, (b.bbox.w / denomX) * 100);
+      const heightPct = Math.max(4.5, (b.bbox.h / denomY) * 100);
+      return (
+        <TouchableOpacity
+          key={b.id}
+          activeOpacity={0.92}
+          onPress={() => setSelectedBubble(b)}
+          style={[
+            styles.bubbleOverlay,
+            {
+              left: `${leftPct}%`,
+              top: `${topPct}%`,
+              width: `${widthPct}%`,
+              height: `${heightPct}%`,
+            },
+          ]}
+        >
+          <Text style={styles.bubbleOverlayText} numberOfLines={5} adjustsFontSizeToFit>
+            {b.translated}
+          </Text>
+        </TouchableOpacity>
+      );
+    });
   };
 
   const submitReport = async () => {
@@ -216,7 +339,8 @@ export const ReaderScreen: React.FC = () => {
   }
 
   const pageRenderW = SCREEN_WIDTH;
-  const pageRenderH = (currentPage.height / Math.max(1, currentPage.width)) * pageRenderW;
+  const activeRatio = pageRatios[currentPage.id] || currentPage.height / Math.max(1, currentPage.width);
+  const pageRenderH = activeRatio * pageRenderW;
   const showRenderedTranslatedImg =
     (displayMode === 'translated' || displayMode === 'bilingual') &&
     currentResult?.success &&
@@ -300,14 +424,56 @@ export const ReaderScreen: React.FC = () => {
         {/* Comic Image Surface */}
         {webtoonScroll ? (
           <View style={{ width: pageRenderW, backgroundColor: colors.white }}>
-            {chapter.pages.map((pg) => (
-              <Image
-                key={pg.id}
-                source={toImageSource(pg.image_url)}
-                style={{ width: pageRenderW, height: pageRenderW * 1.45, backgroundColor: colors.surfaceMuted }}
-                resizeMode="contain"
-              />
-            ))}
+            {chapter.pages.map((pg, idx) => {
+              const pgRatio = pageRatios[pg.id] || pg.height / Math.max(1, pg.width);
+              const pgH = pgRatio * pageRenderW;
+              const pgRes = translations[pg.id];
+              const isBusy = translatingPageId === pg.id;
+              return (
+                <View key={pg.id} style={{ width: pageRenderW, height: pgH, position: 'relative' }}>
+                  <Image
+                    source={toImageSource(pg.image_url)}
+                    onLoad={(e) => {
+                      const src = e.nativeEvent?.source;
+                      if (src?.width && src?.height) {
+                        const r = src.height / src.width;
+                        setPageRatios((prev) =>
+                          Math.abs((prev[pg.id] || 0) - r) < 0.01 ? prev : { ...prev, [pg.id]: r }
+                        );
+                      }
+                    }}
+                    style={{ width: pageRenderW, height: pgH, backgroundColor: colors.surfaceMuted }}
+                    resizeMode="cover"
+                  />
+                  {renderOverlays(pg, pgRes)}
+                  <TouchableOpacity
+                    onPress={() => {
+                      setPageIdx(idx);
+                      runTranslatePageObj(pg, Boolean(pgRes?.success), false);
+                    }}
+                    disabled={isBusy}
+                    style={[
+                      styles.scrollPageBadge,
+                      pgRes?.success && { backgroundColor: 'rgba(230, 246, 236, 0.94)' },
+                    ]}
+                  >
+                    <Ionicons
+                      name={pgRes?.success ? 'checkmark-circle' : 'sparkles'}
+                      size={12}
+                      color={pgRes?.success ? '#1F6B43' : colors.primaryDeep}
+                    />
+                    <Text
+                      style={[
+                        styles.scrollPageBadgeText,
+                        pgRes?.success && { color: '#1F6B43' },
+                      ]}
+                    >
+                      {isBusy ? 'Reading…' : pgRes?.success ? `P${pg.page_number} Done` : `P${pg.page_number}`}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
           </View>
         ) : (
         <View style={{ width: pageRenderW, height: pageRenderH, backgroundColor: colors.white }}>
@@ -315,39 +481,21 @@ export const ReaderScreen: React.FC = () => {
             source={toImageSource(
               showRenderedTranslatedImg ? currentResult!.translated_image_url : currentPage.image_url
             )}
+            onLoad={(e) => {
+              const src = e.nativeEvent?.source;
+              if (src?.width && src?.height) {
+                const r = src.height / src.width;
+                setPageRatios((prev) =>
+                  Math.abs((prev[currentPage.id] || 0) - r) < 0.01
+                    ? prev
+                    : { ...prev, [currentPage.id]: r }
+                );
+              }
+            }}
             style={{ width: pageRenderW, height: pageRenderH }}
-            resizeMode="contain"
+            resizeMode="cover"
           />
-
-          {/* Bubble Overlay Mode */}
-          {displayMode === 'bubble_overlay' &&
-            currentResult?.success &&
-            currentResult.bubbles.map((b) => {
-              const leftPct = (b.bbox.x / Math.max(1, currentPage.width)) * 100;
-              const topPct = (b.bbox.y / Math.max(1, currentPage.height)) * 100;
-              const widthPct = (b.bbox.w / Math.max(1, currentPage.width)) * 100;
-              const heightPct = (b.bbox.h / Math.max(1, currentPage.height)) * 100;
-              return (
-                <TouchableOpacity
-                  key={b.id}
-                  activeOpacity={0.92}
-                  onPress={() => setSelectedBubble(b)}
-                  style={[
-                    styles.bubbleOverlay,
-                    {
-                      left: `${leftPct}%`,
-                      top: `${topPct}%`,
-                      width: `${widthPct}%`,
-                      height: `${heightPct}%`,
-                    },
-                  ]}
-                >
-                  <Text style={styles.bubbleOverlayText} numberOfLines={4} adjustsFontSizeToFit>
-                    {b.translated}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+          {renderOverlays(currentPage, currentResult)}
         </View>
         )}
 
@@ -490,7 +638,11 @@ export const ReaderScreen: React.FC = () => {
 
               <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
                 <PrimaryButton
-                  label="Translate Chapter"
+                  label={
+                    queueProgress && queueProgress.done < queueProgress.total
+                      ? `Translating ${queueProgress.done}/${queueProgress.total}`
+                      : 'Translate Chapter'
+                  }
                   icon="layers"
                   compact
                   onPress={handleQueueChapter}
@@ -656,6 +808,24 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
     padding: 8,
     borderRadius: 8,
+  },
+  scrollPageBadge: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    ...shadows.soft,
+  },
+  scrollPageBadgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.primaryDeep,
   },
   bubbleOverlay: {
     position: 'absolute',

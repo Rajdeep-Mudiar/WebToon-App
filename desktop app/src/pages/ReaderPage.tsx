@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Flag,
@@ -12,10 +13,11 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { api, mediaUrl } from '../api/client';
+import { api, getConnectionMode, mediaUrl } from '../api/client';
 import { RemoteImage } from '../components/RemoteImage';
 import type {
   ChapterDetail,
+  ComicPage,
   DisplayMode,
   LanguageOption,
   PageTranslationResult,
@@ -57,6 +59,10 @@ export const ReaderPage: React.FC<Props> = ({
   const [results, setResults] = useState<Record<string, PageTranslationResult>>({});
   const [translatingId, setTranslatingId] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+  const queueRunningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [queueProgress, setQueueProgress] = useState<{ done: number; total: number } | null>(null);
   const [showTech, setShowTech] = useState(false);
   const [webtoonScroll, setWebtoonScroll] = useState(chapterId.startsWith('mdx-ch:'));
 
@@ -64,6 +70,14 @@ export const ReaderPage: React.FC<Props> = ({
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState('');
   const [reportSuggestion, setReportSuggestion] = useState('');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pausedRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     Promise.all([
@@ -87,51 +101,107 @@ export const ReaderPage: React.FC<Props> = ({
   const currentPage = chapter?.pages[pageIdx];
   const currentRes = currentPage ? results[currentPage.id] : undefined;
 
-  const translateCurrent = useCallback(
-    async (forceRefresh = false) => {
-      if (!currentPage) return;
-      setTranslatingId(currentPage.id);
-      setShowTech(false);
+  const translatePageObj = useCallback(
+    async (pg: ComicPage, forceRefresh = false, silent = false) => {
+      if (!chapter) return null;
+      if (!silent) {
+        setTranslatingId(pg.id);
+        setShowTech(false);
+      }
       try {
         const res = await api.translatePage({
-          page_id: currentPage.id,
+          page_id: pg.id,
+          comic_id: comicId || chapter.comic_id,
+          chapter_id: chapter.id,
+          image_url: pg.image_url,
           target_language: targetLang,
           source_language: 'auto',
           mode: engineMode,
           force_refresh: forceRefresh,
         });
-        setResults((prev) => ({ ...prev, [currentPage.id]: res }));
-        if (res.success) {
-          notify(
-            res.cache_hit ? 'Loaded instantly from cache!' : `Translated via ${res.provider}!`,
-            'success'
-          );
-          if (autoNext && chapter) {
-            const nxt = chapter.pages[pageIdx + 1];
-            if (nxt && !results[nxt.id]) {
-              api.translatePage({
-                page_id: nxt.id,
-                target_language: targetLang,
-                mode: engineMode,
-              })
-                .then((nr) => nr.success && setResults((p) => ({ ...p, [nxt.id]: nr })))
-                .catch(() => {});
-            }
+        if (!mountedRef.current) return res;
+        setResults((prev) => ({ ...prev, [pg.id]: res }));
+        if (!silent) {
+          if (res.success) {
+            const count = res.bubbles.length;
+            notify(
+              res.cache_hit
+                ? `Loaded page ${pg.page_number} from cache!`
+                : count > 0
+                ? `Translated ${count} bubble${count === 1 ? '' : 's'} via ${res.provider}!`
+                : `No dialogue bubbles detected on page ${pg.page_number}.`,
+              'success'
+            );
+          } else {
+            notify(res.error_message || 'Translation unavailable.', 'error');
           }
-        } else {
-          notify(res.error_message || 'Translation unavailable.', 'error');
         }
+        return res;
       } catch (err: any) {
-        notify(err?.message || 'Translation failed.', 'error');
+        if (!silent && mountedRef.current) {
+          notify(err?.message || 'Translation failed.', 'error');
+        }
+        return null;
       } finally {
-        setTranslatingId(null);
+        if (!silent && mountedRef.current) setTranslatingId((cur) => (cur === pg.id ? null : cur));
       }
     },
-    [currentPage, targetLang, engineMode, autoNext, chapter, pageIdx, results, notify]
+    [chapter, comicId, targetLang, engineMode, notify]
+  );
+
+  const translateCurrent = useCallback(
+    async (forceRefresh = false) => {
+      if (!currentPage) return;
+      const res = await translatePageObj(currentPage, forceRefresh, false);
+      if (res?.success && autoNext && chapter) {
+        const nxt = chapter.pages[pageIdx + 1];
+        if (nxt && !results[nxt.id]) {
+          translatePageObj(nxt, false, true).catch(() => {});
+        }
+      }
+    },
+    [currentPage, translatePageObj, autoNext, chapter, pageIdx, results]
+  );
+
+  const runStandaloneQueue = useCallback(
+    async (startIdx: number) => {
+      if (!chapter || queueRunningRef.current) return;
+      queueRunningRef.current = true;
+      pausedRef.current = false;
+      setPaused(false);
+      const targets = chapter.pages.slice(startIdx);
+      let done = 0;
+      setQueueProgress({ done: 0, total: targets.length });
+      for (const pg of targets) {
+        if (!mountedRef.current || pausedRef.current) break;
+        if (results[pg.id]?.success) {
+          done += 1;
+          setQueueProgress({ done, total: targets.length });
+          continue;
+        }
+        const r = await translatePageObj(pg, false, true);
+        done += 1;
+        if (mountedRef.current) setQueueProgress({ done, total: targets.length });
+        if (r && !r.success) {
+          if (mountedRef.current) notify(r.error_message || 'Stopped chapter queue.', 'error');
+          break;
+        }
+      }
+      queueRunningRef.current = false;
+      if (mountedRef.current && !pausedRef.current) {
+        notify('Chapter translation finished!', 'success');
+      }
+    },
+    [chapter, results, translatePageObj, notify]
   );
 
   const queueChapter = async () => {
     if (!chapter) return;
+    if (getConnectionMode() === 'builtin') {
+      notify(`Translating ${chapter.pages.length - pageIdx} pages in background…`, 'info');
+      runStandaloneQueue(pageIdx);
+      return;
+    }
     const res = await api.translateChapter({
       chapter_id: chapter.id,
       current_page_number: currentPage?.page_number || 1,
@@ -139,11 +209,26 @@ export const ReaderPage: React.FC<Props> = ({
       mode: engineMode,
     });
     setPaused(false);
+    pausedRef.current = false;
     notify(`Queued ${res.queued} pages in background.`, 'success');
   };
 
   const togglePause = async () => {
     if (!chapter) return;
+    if (getConnectionMode() === 'builtin') {
+      if (paused) {
+        pausedRef.current = false;
+        setPaused(false);
+        notify('Chapter translation resumed.', 'info');
+        const nextIdx = chapter.pages.findIndex((p, i) => i >= pageIdx && !results[p.id]?.success);
+        runStandaloneQueue(nextIdx >= 0 ? nextIdx : pageIdx);
+      } else {
+        pausedRef.current = true;
+        setPaused(true);
+        notify('Chapter translation paused.', 'info');
+      }
+      return;
+    }
     if (paused) {
       await api.resumeChapter(chapter.id);
       setPaused(false);
@@ -153,6 +238,34 @@ export const ReaderPage: React.FC<Props> = ({
       setPaused(true);
       notify('Chapter translation paused.', 'info');
     }
+  };
+
+  const renderBubbleOverlays = (pg: ComicPage, res?: PageTranslationResult) => {
+    const showOverlay =
+      res?.success &&
+      res.bubbles.length > 0 &&
+      (displayMode === 'bubble_overlay' ||
+        (displayMode === 'translated' && !res.translated_image_url));
+    if (!showOverlay || !res) return null;
+    const denomX = res.coord_space === 'norm1000' ? 1000 : pg.width;
+    const denomY = res.coord_space === 'norm1000' ? 1000 : pg.height;
+    return res.bubbles.map((b) => (
+      <button
+        key={b.id}
+        type="button"
+        onClick={() => setSelectedBubble(b)}
+        style={{
+          left: `${(b.bbox.x / denomX) * 100}%`,
+          top: `${(b.bbox.y / denomY) * 100}%`,
+          width: `${Math.max(8, (b.bbox.w / denomX) * 100)}%`,
+          height: `${Math.max(4.5, (b.bbox.h / denomY) * 100)}%`,
+        }}
+        title={`${b.character}: ${b.original}`}
+        className="absolute bg-white/95 hover:bg-violet-soft border-2 border-violet-muted rounded-2xl px-1.5 py-0.5 flex items-center justify-center text-center text-[11px] leading-tight font-extrabold text-ink shadow-sm transition cursor-pointer overflow-hidden"
+      >
+        <span className="line-clamp-5">{b.translated}</span>
+      </button>
+    ));
   };
 
   const submitReport = async (e: React.FormEvent) => {
@@ -274,16 +387,52 @@ export const ReaderPage: React.FC<Props> = ({
           )}
 
           {webtoonScroll ? (
-            <div className="w-full max-w-[740px] flex flex-col items-center gap-1">
-              {chapter.pages.map((pg) => (
-                <RemoteImage
-                  key={pg.id}
-                  src={mediaUrl(pg.image_url)}
-                  alt={`Page ${pg.page_number}`}
-                  minHeightClass="min-h-[380px] w-full"
-                  className="w-full h-auto block rounded-lg shadow-sm bg-white"
-                />
-              ))}
+            <div className="w-full max-w-[740px] flex flex-col items-center gap-2">
+              {chapter.pages.map((pg, idx) => {
+                const pgRes = results[pg.id];
+                const isBusy = translatingId === pg.id;
+                return (
+                  <div
+                    key={pg.id}
+                    onClick={() => setPageIdx(idx)}
+                    className="group relative w-full rounded-lg overflow-hidden shadow-sm bg-white"
+                  >
+                    <RemoteImage
+                      src={mediaUrl(pg.image_url)}
+                      alt={`Page ${pg.page_number}`}
+                      minHeightClass="min-h-[380px] w-full"
+                      className="w-full h-auto block"
+                    />
+                    {renderBubbleOverlays(pg, pgRes)}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPageIdx(idx);
+                        translatePageObj(pg, Boolean(pgRes?.success), false);
+                      }}
+                      disabled={isBusy}
+                      className={`absolute top-2.5 right-2.5 px-3 py-1.5 rounded-full text-[11px] font-extrabold shadow-md flex items-center gap-1 transition ${
+                        pgRes?.success
+                          ? 'bg-mint-soft/95 text-mint-deep opacity-85 hover:opacity-100'
+                          : 'bg-white/95 text-violet-deep opacity-0 group-hover:opacity-100 focus:opacity-100'
+                      }`}
+                    >
+                      {isBusy ? (
+                        'Reading…'
+                      ) : pgRes?.success ? (
+                        <>
+                          <CheckCircle2 size={12} /> P{pg.page_number} Done
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={12} /> Translate P{pg.page_number}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <div
@@ -298,24 +447,7 @@ export const ReaderPage: React.FC<Props> = ({
                   minHeightClass="min-h-[420px] w-full"
                   className="w-full h-auto block"
                 />
-                {displayMode === 'bubble_overlay' &&
-                  currentRes?.success &&
-                  currentRes.bubbles.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setSelectedBubble(b)}
-                      style={{
-                        left: `${(b.bbox.x / currentPage.width) * 100}%`,
-                        top: `${(b.bbox.y / currentPage.height) * 100}%`,
-                        width: `${(b.bbox.w / currentPage.width) * 100}%`,
-                        height: `${(b.bbox.h / currentPage.height) * 100}%`,
-                      }}
-                      className="absolute bg-white/95 hover:bg-violet-soft border-2 border-violet-muted rounded-2xl px-2 py-1 flex items-center justify-center text-center text-xs font-extrabold text-ink shadow-sm transition cursor-pointer"
-                    >
-                      <span className="line-clamp-4">{b.translated}</span>
-                    </button>
-                  ))}
+                {renderBubbleOverlays(currentPage, currentRes)}
               </div>
 
               {displayMode === 'bilingual' && currentRes?.success && (
@@ -323,7 +455,12 @@ export const ReaderPage: React.FC<Props> = ({
                   <div className="px-3 py-1.5 bg-canvas-alt text-[11px] font-extrabold text-ink-muted">
                     Original Page
                   </div>
-                  <img src={mediaUrl(currentPage.image_url)} alt="Original" className="w-full h-auto block" />
+                  <RemoteImage
+                    src={mediaUrl(currentPage.image_url)}
+                    alt="Original"
+                    minHeightClass="min-h-[420px] w-full"
+                    className="w-full h-auto block"
+                  />
                 </div>
               )}
             </div>
@@ -412,7 +549,10 @@ export const ReaderPage: React.FC<Props> = ({
               onClick={queueChapter}
               className="clay-btn-secondary flex-1 py-2 text-xs font-extrabold flex items-center justify-center gap-1.5"
             >
-              <Layers size={14} /> Queue Chapter
+              <Layers size={14} />{' '}
+              {queueProgress && queueProgress.done < queueProgress.total
+                ? `Translating ${queueProgress.done}/${queueProgress.total}`
+                : 'Queue Chapter'}
             </button>
             <button
               onClick={togglePause}
@@ -459,6 +599,56 @@ export const ReaderPage: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* Bubble Inspector Modal */}
+      {selectedBubble && !reportOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-ink/35 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setSelectedBubble(null)}
+        >
+          <div className="clay-card p-6 w-full max-w-md space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-ink">{selectedBubble.character}</h3>
+                <span className="text-xs font-bold text-sakura-deep">{selectedBubble.tone}</span>
+              </div>
+              <button type="button" onClick={() => setSelectedBubble(null)}>
+                <X size={18} className="text-ink-muted" />
+              </button>
+            </div>
+            <div>
+              <div className="text-[11px] font-extrabold text-ink-muted mb-1">Original</div>
+              <div className="p-3 rounded-xl bg-canvas-alt text-xs font-semibold text-ink-secondary">
+                {selectedBubble.original}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-extrabold text-violet-deep mb-1">
+                Translated ({targetLang.toUpperCase()})
+              </div>
+              <div className="p-3 rounded-xl bg-violet-soft text-sm font-extrabold text-ink">
+                {selectedBubble.translated}
+              </div>
+            </div>
+            <div className="flex gap-2 justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setReportOpen(true)}
+                className="clay-btn-secondary px-4 py-2 text-xs font-bold flex items-center gap-1"
+              >
+                <Flag size={13} /> Report
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedBubble(null)}
+                className="clay-btn-primary px-5 py-2 text-xs font-extrabold"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Report Modal */}
       {reportOpen && (

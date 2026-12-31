@@ -586,22 +586,60 @@ export const api = {
     source_language?: string;
     mode?: string;
     force_refresh?: boolean;
+    image_url?: string;
+    comic_id?: string;
+    chapter_id?: string;
   }) => {
     if (payload.page_id.startsWith('mdx-p:') && useBuiltin()) {
-      return {
-        success: false,
-        page_id: payload.page_id,
-        comic_id: '',
-        chapter_id: '',
-        source_language: payload.source_language || 'auto',
-        target_language: payload.target_language,
-        cache_hit: false,
-        cache_scope: 'private',
-        bubbles: [],
-        original_image_url: '',
-        error_message:
-          'This online chapter is already readable! To run AI OCR bubble replacement on external images, switch to Custom Server mode with PaddleOCR enabled.',
-      } as PageTranslationResult;
+      if (!nativeBackend) {
+        return {
+          success: false,
+          page_id: payload.page_id,
+          comic_id: payload.comic_id || '',
+          chapter_id: payload.chapter_id || '',
+          source_language: payload.source_language || 'auto',
+          target_language: payload.target_language,
+          cache_hit: false,
+          cache_scope: 'private',
+          bubbles: [],
+          original_image_url: payload.image_url || '',
+          error_message: 'Online page vision translation runs inside the Android app.',
+        } as PageTranslationResult;
+      }
+      if (!payload.image_url) {
+        return {
+          success: false,
+          page_id: payload.page_id,
+          comic_id: payload.comic_id || '',
+          chapter_id: payload.chapter_id || '',
+          source_language: payload.source_language || 'auto',
+          target_language: payload.target_language,
+          cache_hit: false,
+          cache_scope: 'private',
+          bubbles: [],
+          original_image_url: '',
+          error_message: 'Page image URL is missing. Please reopen the chapter.',
+        } as PageTranslationResult;
+      }
+      const gMap = await readGlossaries();
+      const glossary = payload.comic_id ? gMap[payload.comic_id] || [] : [];
+      return callNative<PageTranslationResult>(() =>
+        nativeBackend.translatePage(
+          JSON.stringify({
+            user_id: activeLocalUserId(),
+            comic_id: payload.comic_id || '',
+            chapter_id: payload.chapter_id || '',
+            page_id: payload.page_id,
+            image_url: payload.image_url,
+            source_language: payload.source_language || 'auto',
+            target_language: payload.target_language,
+            bubbles: [],
+            glossary,
+            glossary_version: 1,
+            force_refresh: Boolean(payload.force_refresh),
+          })
+        )
+      );
     }
     if (useBuiltin() && nativeBackend) {
       const ch = Object.values(BUNDLED_CHAPTERS).find((c) =>

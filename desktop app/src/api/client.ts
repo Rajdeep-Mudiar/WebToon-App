@@ -501,22 +501,56 @@ export const api = {
     source_language?: string;
     mode?: string;
     force_refresh?: boolean;
+    image_url?: string;
+    comic_id?: string;
+    chapter_id?: string;
   }) => {
     if (payload.page_id.startsWith('mdx-p:') && useBuiltin()) {
-      return {
-        success: false,
-        page_id: payload.page_id,
-        comic_id: '',
-        chapter_id: '',
-        source_language: payload.source_language || 'auto',
-        target_language: payload.target_language,
-        cache_hit: false,
-        cache_scope: 'private',
+      if (!isTauriRuntime()) {
+        return {
+          success: false,
+          page_id: payload.page_id,
+          comic_id: payload.comic_id || '',
+          chapter_id: payload.chapter_id || '',
+          source_language: payload.source_language || 'auto',
+          target_language: payload.target_language,
+          cache_hit: false,
+          cache_scope: 'private',
+          bubbles: [],
+          original_image_url: payload.image_url || '',
+          error_message: 'Online page vision translation runs inside the desktop app.',
+        } as PageTranslationResult;
+      }
+      if (!payload.image_url) {
+        return {
+          success: false,
+          page_id: payload.page_id,
+          comic_id: payload.comic_id || '',
+          chapter_id: payload.chapter_id || '',
+          source_language: payload.source_language || 'auto',
+          target_language: payload.target_language,
+          cache_hit: false,
+          cache_scope: 'private',
+          bubbles: [],
+          original_image_url: '',
+          error_message: 'Page image URL is missing. Please reopen the chapter.',
+        } as PageTranslationResult;
+      }
+      const glossaryMap = readGlossaries();
+      const glossary = payload.comic_id ? glossaryMap[payload.comic_id] || [] : [];
+      return tauriInvoke<PageTranslationResult>('local_translate_page', {
+        userId: activeLocalUserId(),
+        comicId: payload.comic_id || '',
+        chapterId: payload.chapter_id || '',
+        pageId: payload.page_id,
+        imageUrl: payload.image_url,
+        sourceLanguage: payload.source_language || 'auto',
+        targetLanguage: payload.target_language,
         bubbles: [],
-        original_image_url: '',
-        error_message:
-          'This online chapter is already readable! To run AI OCR bubble replacement on external images, switch to Custom Server mode with PaddleOCR enabled.',
-      } as PageTranslationResult;
+        glossary,
+        glossaryVersion: 1,
+        forceRefresh: Boolean(payload.force_refresh),
+      });
     }
     if (useBuiltin() && isTauriRuntime()) {
       const ch = Object.values(BUNDLED_CHAPTERS).find((c) =>

@@ -140,6 +140,7 @@ export interface PageTranslationResult {
   model?: string | null;
   ocr_engine?: string | null;
   bubbles: TranslatedBubble[];
+  coord_space?: string;
   original_image_url: string;
   translated_image_url?: string | null;
   error_message?: string | null;
