@@ -14,7 +14,12 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
-import { getApiBaseUrl, setApiBaseUrl } from '../api/client';
+import {
+  getApiBaseUrl,
+  getConnectionMode,
+  setApiBaseUrl,
+  setConnectionMode,
+} from '../api/client';
 import { PrimaryButton } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -32,12 +37,14 @@ export const AuthScreen: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [loading, setLoading] = useState(false);
   const [showServer, setShowServer] = useState(false);
+  const [connMode, setConnMode] = useState<'builtin' | 'remote'>(getConnectionMode());
   const [serverUrl, setServerUrl] = useState(getApiBaseUrl());
 
   const handleSubmit = async () => {
     setLoading(true);
     try {
-      if (showServer && serverUrl.trim()) {
+      await setConnectionMode(connMode);
+      if (connMode === 'remote' && serverUrl.trim()) {
         await setApiBaseUrl(serverUrl);
       }
       if (mode === 'login') {
@@ -175,23 +182,55 @@ export const AuthScreen: React.FC = () => {
               >
                 <Ionicons name="server-outline" size={14} color={colors.inkMuted} />
                 <Text style={styles.serverToggleText}>
-                  {showServer ? 'Hide Backend URL' : 'Configure Backend URL'}
+                  {showServer
+                    ? 'Hide Connection Options'
+                    : connMode === 'builtin'
+                    ? 'Mode: Built-in (No Server Needed)'
+                    : 'Mode: Custom Server URL'}
                 </Text>
               </TouchableOpacity>
 
               {showServer ? (
                 <View style={{ marginTop: spacing.sm }}>
-                  <TextInput
-                    value={serverUrl}
-                    onChangeText={setServerUrl}
-                    autoCapitalize="none"
-                    placeholder="http://localhost:8000"
-                    placeholderTextColor={colors.inkSubtle}
-                    style={styles.input}
-                  />
-                  <Text style={styles.serverHint}>
-                    On a physical phone, use your computer's LAN IP (e.g. http://192.168.1.5:8000).
-                  </Text>
+                  <View style={styles.switchRow}>
+                    <TouchableOpacity
+                      style={[styles.tab, connMode === 'builtin' && styles.tabActive]}
+                      onPress={async () => {
+                        setConnMode('builtin');
+                        await setConnectionMode('builtin');
+                      }}
+                    >
+                      <Text style={[styles.tabText, connMode === 'builtin' && styles.tabTextActive]}>
+                        Built-in
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.tab, connMode === 'remote' && styles.tabActive]}
+                      onPress={async () => {
+                        setConnMode('remote');
+                        await setConnectionMode('remote');
+                      }}
+                    >
+                      <Text style={[styles.tabText, connMode === 'remote' && styles.tabTextActive]}>
+                        Custom Server
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  {connMode === 'remote' ? (
+                    <>
+                      <TextInput
+                        value={serverUrl}
+                        onChangeText={setServerUrl}
+                        autoCapitalize="none"
+                        placeholder="http://localhost:8000"
+                        placeholderTextColor={colors.inkSubtle}
+                        style={styles.input}
+                      />
+                      <Text style={styles.serverHint}>
+                        On a physical phone, use your computer's LAN IP (e.g. http://192.168.1.5:8000).
+                      </Text>
+                    </>
+                  ) : null}
                 </View>
               ) : null}
             </View>

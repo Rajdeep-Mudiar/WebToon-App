@@ -11,7 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 
-import { api, resolveMediaUrl } from '../api/client';
+import { api, toImageSource } from '../api/client';
 import type { Comic } from '../api/types';
 import { PillChip, PrimaryButton, StatusBadge } from '../components/ui';
 import { useToast } from '../context/ToastContext';
@@ -85,7 +85,7 @@ export const ComicDetailScreen: React.FC = () => {
       {/* Full-bleed hero artwork header matching image copy 18.png right screen */}
       <View style={styles.hero}>
         <Image
-          source={{ uri: resolveMediaUrl(comic.banner_url || comic.cover_url) }}
+          source={toImageSource(comic.banner_url || comic.cover_url)}
           style={styles.heroImg}
           resizeMode="cover"
         />

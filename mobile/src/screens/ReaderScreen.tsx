@@ -16,7 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 
-import { api, resolveMediaUrl } from '../api/client';
+import { api, toImageSource } from '../api/client';
 import type {
   ChapterDetail,
   DisplayMode,
@@ -299,11 +299,9 @@ export const ReaderScreen: React.FC = () => {
         {/* Comic Image Surface */}
         <View style={{ width: pageRenderW, height: pageRenderH, backgroundColor: colors.white }}>
           <Image
-            source={{
-              uri: resolveMediaUrl(
-                showRenderedTranslatedImg ? currentResult!.translated_image_url : currentPage.image_url
-              ),
-            }}
+            source={toImageSource(
+              showRenderedTranslatedImg ? currentResult!.translated_image_url : currentPage.image_url
+            )}
             style={{ width: pageRenderW, height: pageRenderH }}
             resizeMode="contain"
           />
@@ -344,7 +342,7 @@ export const ReaderScreen: React.FC = () => {
           <View style={styles.bilingualBox}>
             <Text style={styles.bilingualLabel}>Original Page</Text>
             <Image
-              source={{ uri: resolveMediaUrl(currentPage.image_url) }}
+              source={toImageSource(currentPage.image_url)}
               style={{ width: SCREEN_WIDTH - 32, height: (pageRenderH * (SCREEN_WIDTH - 32)) / pageRenderW, borderRadius: 12 }}
               resizeMode="contain"
             />

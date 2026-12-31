@@ -1,0 +1,1120 @@
+package com.kawaiitoon.reader
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class LocalBackendModule(private val reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext) {
+
+    private val lock = Any()
+    private val storeFile = File(reactContext.filesDir, "kawaiitoon_store.json")
+    private val keyAlias = "kawaiitoon_ai_vault_key_v1"
+
+    override fun getName(): String = "LocalBackend"
+
+    init {
+        synchronized(lock) {
+            val s = loadStore()
+            var hasDemo = false
+            val users = s.optJSONArray("users") ?: JSONArray()
+            for (i in 0 until users.length()) {
+                if (users.getJSONObject(i).optString("email") == "demo@kawaiitoon.app") {
+                    hasDemo = true
+                    break
+                }
+            }
+            if (!hasDemo) {
+                val (salt, hash) = hashPassword("kawaii1234", null)
+                users.put(JSONObject().apply {
+                    put("id", UUID.randomUUID().toString())
+                    put("email", "demo@kawaiitoon.app")
+                    put("username", "miku_reader")
+                    put("display_name", "Miku")
+                    put("avatar_key", "avatar_lavender_girl.png")
+                    put("role", "creator")
+                    put("password_salt", salt)
+                    put("password_hash", hash)
+                })
+                s.put("users", users)
+                saveStore(s)
+            }
+        }
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    private fun encrypt(plaintext: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(1 + iv.size + ct.size)
+        combined[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, combined, 1, iv.size)
+        System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(encoded: String): String {
+        val combined = Base64.decode(encoded, Base64.NO_WRAP)
+        val ivLen = combined[0].toInt() and 0xFF
+        val iv = combined.copyOfRange(1, 1 + ivLen)
+        val ct = combined.copyOfRange(1 + ivLen, combined.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(ct), Charsets.UTF_8)
+    }
+
+    private fun hashPassword(password: String, existingSalt: String?): Pair<String, String> {
+        val salt = existingSalt ?: run {
+            val b = ByteArray(16)
+            SecureRandom().nextBytes(b)
+            b.joinToString("") { "%02x".format(it) }
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        val digest = md.digest("$salt:$password".toByteArray(Charsets.UTF_8))
+        return salt to digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun maskKey(raw: String): String {
+        val s = raw.trim()
+        if (s.length <= 8) return "********"
+        val pre = if (s.length >= 16) 6 else 3
+        val suf = if (s.length >= 12) 3 else 2
+        val stars = "*".repeat((s.length - pre - suf).coerceIn(6, 15))
+        return s.substring(0, pre) + stars + s.substring(s.length - suf)
+    }
+
+    private fun loadStore(): JSONObject {
+        if (!storeFile.exists()) return JSONObject()
+        return try {
+            JSONObject(storeFile.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    private fun saveStore(obj: JSONObject) {
+        storeFile.writeText(obj.toString(), Charsets.UTF_8)
+    }
+
+    private fun publicUser(u: JSONObject): JSONObject = JSONObject().apply {
+        put("id", u.optString("id"))
+        put("email", u.optString("email"))
+        put("username", u.optString("username"))
+        put("display_name", u.optString("display_name"))
+        put("avatar_key", u.optString("avatar_key", "avatar_lavender_girl.png"))
+        put("role", u.optString("role", "reader"))
+    }
+
+    private fun todayLabel(): String {
+        val sdf = SimpleDateFormat("MM/dd", Locale.US)
+        return sdf.format(Date())
+    }
+
+    private fun groupFp(userId: String, provider: String, label: String?, keyId: String): String {
+        val l = label?.trim().orEmpty()
+        return if (l.isNotEmpty()) "$userId:$provider:grp:${l.lowercase(Locale.US)}"
+        else "$userId:$provider:key:$keyId"
+    }
+
+    private fun isCooldownActive(store: JSONObject, fp: String, keyCooldown: Long): Boolean {
+        val now = System.currentTimeMillis()
+        if (keyCooldown > now) return true
+        val cds = store.optJSONObject("quota_cooldowns") ?: return false
+        return cds.optLong(fp, 0L) > now
+    }
+
+    private fun publicKey(k: JSONObject, store: JSONObject): JSONObject {
+        val fp = groupFp(
+            k.optString("user_id"),
+            k.optString("provider"),
+            k.optString("project_group_label"),
+            k.optString("id")
+        )
+        val qStatus = if (isCooldownActive(store, fp, 0L)) "rate_limited" else "available"
+        return JSONObject().apply {
+            put("id", k.optString("id"))
+            put("provider", k.optString("provider"))
+            put("provider_id", k.optString("provider"))
+            put("key_name", k.optString("key_name"))
+            put("masked_key", k.optString("masked_key"))
+            if (k.has("preferred_model") && !k.isNull("preferred_model")) {
+                put("preferred_model", k.optString("preferred_model"))
+            }
+            if (k.has("project_group_label") && !k.isNull("project_group_label")) {
+                put("project_group_label", k.optString("project_group_label"))
+            }
+            put("quota_group_status", qStatus)
+            put("priority", k.optInt("priority", 1))
+            put("is_enabled", k.optBoolean("is_enabled", true))
+            put("status", k.optString("status", "active"))
+            if (k.has("last_used_at") && !k.isNull("last_used_at")) {
+                put("last_used_at", k.optString("last_used_at"))
+            }
+            if (k.has("last_error") && !k.isNull("last_error")) {
+                put("last_error", k.optString("last_error"))
+            }
+            put("requests_count", k.optInt("requests_count", 0))
+            put("success_count", k.optInt("success_count", 0))
+            put("failure_count", k.optInt("failure_count", 0))
+        }
+    }
+
+    private fun defaultPrefs(): JSONObject = JSONObject().apply {
+        put("preferred_provider", "gemini")
+        put("provider_order", JSONArray(listOf("gemini", "openrouter", "groq")))
+        put("translation_mode", "auto")
+        put("source_language", "auto")
+        put("target_language", "en")
+        put("display_mode", "bubble_overlay")
+        put("ocr_engine", "auto")
+        put("auto_translate_next", true)
+        put("rotation_enabled", true)
+        put("respect_quota_groups", true)
+        put("allow_local_fallback", true)
+    }
+
+    private fun isoNow(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date())
+    }
+
+    // -----------------------------------------------------------------------
+    // Auth
+    // -----------------------------------------------------------------------
+
+    @ReactMethod
+    fun register(email: String, username: String, displayName: String, password: String, promise: Promise) {
+        try {
+            val e = email.trim().lowercase(Locale.US)
+            val u = username.trim().lowercase(Locale.US)
+            if (e.length < 5 || !e.contains("@")) return promise.reject("VALIDATION", "Please enter a valid email address.")
+            if (password.length < 6) return promise.reject("VALIDATION", "Password must be at least 6 characters.")
+            synchronized(lock) {
+                val s = loadStore()
+                val users = s.optJSONArray("users") ?: JSONArray()
+                for (i in 0 until users.length()) {
+                    val existing = users.getJSONObject(i)
+                    if (existing.optString("email") == e) return promise.reject("EXISTS", "An account with this email already exists.")
+                    if (existing.optString("username") == u) return promise.reject("EXISTS", "This username is already taken.")
+                }
+                val (salt, hash) = hashPassword(password, null)
+                val userObj = JSONObject().apply {
+                    put("id", UUID.randomUUID().toString())
+                    put("email", e)
+                    put("username", u)
+                    put("display_name", displayName.trim().ifEmpty { u })
+                    put("avatar_key", "avatar_lavender_girl.png")
+                    put("role", "reader")
+                    put("password_salt", salt)
+                    put("password_hash", hash)
+                }
+                users.put(userObj)
+                s.put("users", users)
+                saveStore(s)
+                val res = JSONObject().apply {
+                    put("access_token", "local:${userObj.getString("id")}")
+                    put("user", publicUser(userObj))
+                }
+                promise.resolve(res.toString())
+            }
+        } catch (ex: Exception) {
+            promise.reject("ERROR", ex.message ?: "Registration failed.")
+        }
+    }
+
+    @ReactMethod
+    fun login(email: String, password: String, promise: Promise) {
+        try {
+            val e = email.trim().lowercase(Locale.US)
+            synchronized(lock) {
+                val s = loadStore()
+                val users = s.optJSONArray("users") ?: JSONArray()
+                for (i in 0 until users.length()) {
+                    val u = users.getJSONObject(i)
+                    if (u.optString("email") == e) {
+                        val (_, check) = hashPassword(password, u.optString("password_salt"))
+                        if (check != u.optString("password_hash")) {
+                            return promise.reject("AUTH", "Invalid email or password.")
+                        }
+                        val res = JSONObject().apply {
+                            put("access_token", "local:${u.getString("id")}")
+                            put("user", publicUser(u))
+                        }
+                        return promise.resolve(res.toString())
+                    }
+                }
+                promise.reject("AUTH", "Invalid email or password.")
+            }
+        } catch (ex: Exception) {
+            promise.reject("ERROR", ex.message ?: "Login failed.")
+        }
+    }
+
+    @ReactMethod
+    fun me(userId: String, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val users = s.optJSONArray("users") ?: JSONArray()
+            for (i in 0 until users.length()) {
+                val u = users.getJSONObject(i)
+                if (u.optString("id") == userId) {
+                    return promise.resolve(JSONObject().put("user", publicUser(u)).toString())
+                }
+            }
+            promise.reject("AUTH", "Session expired. Please sign in again.")
+        }
+    }
+
+    @ReactMethod
+    fun updateProfile(userId: String, displayName: String?, avatarKey: String?, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val users = s.optJSONArray("users") ?: JSONArray()
+            for (i in 0 until users.length()) {
+                val u = users.getJSONObject(i)
+                if (u.optString("id") == userId) {
+                    if (!displayName.isNullOrBlank()) u.put("display_name", displayName.trim())
+                    if (!avatarKey.isNullOrBlank()) u.put("avatar_key", avatarKey)
+                    saveStore(s)
+                    return promise.resolve(JSONObject().put("user", publicUser(u)).toString())
+                }
+            }
+            promise.reject("NOT_FOUND", "Account not found.")
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Providers, Keys & Preferences
+    // -----------------------------------------------------------------------
+
+    @ReactMethod
+    fun listProviders(userId: String, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val keys = s.optJSONArray("keys") ?: JSONArray()
+            val defs = listOf(
+                arrayOf("gemini", "Google Gemini", "Primary AI translation engine using Gemini Flash models.", "https://ai.google.dev/gemini-api/docs/models", "AIza..."),
+                arrayOf("openrouter", "OpenRouter", "Multi-model gateway with free and paid model options.", "https://openrouter.ai/docs", "sk-or-v1-..."),
+                arrayOf("groq", "Groq", "Fast inference provider for low-latency text translation.", "https://console.groq.com/docs/models", "gsk_...")
+            )
+            val arr = JSONArray()
+            defs.forEachIndexed { i, d ->
+                var total = 0
+                var active = 0
+                for (j in 0 until keys.length()) {
+                    val k = keys.getJSONObject(j)
+                    if (k.optString("user_id") == userId && k.optString("provider") == d[0]) {
+                        total++
+                        if (k.optBoolean("is_enabled", true) && k.optString("status") == "active") active++
+                    }
+                }
+                arr.put(JSONObject().apply {
+                    put("id", d[0])
+                    put("config_id", d[0])
+                    put("display_name", d[1])
+                    put("description", d[2])
+                    put("docs_url", d[3])
+                    put("key_prefix_hint", d[4])
+                    put("preferred_model", "auto")
+                    put("auto_select_model", true)
+                    put("is_enabled", true)
+                    put("priority", i + 1)
+                    put("key_count", total)
+                    put("active_key_count", active)
+                })
+            }
+            promise.resolve(JSONObject().put("providers", arr).toString())
+        }
+    }
+
+    @ReactMethod
+    fun listProviderModels(provider: String, promise: Promise) {
+        val models = JSONArray()
+        when (provider.lowercase(Locale.US)) {
+            "gemini" -> {
+                models.put(JSONObject().put("id", "gemini-2.5-flash").put("display_name", "Gemini 2.5 Flash").put("description", "Fast model ideal for comic dialogue.").put("free_tier_note", "Depends on your Google AI Studio tier.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "gemini-2.0-flash").put("display_name", "Gemini 2.0 Flash").put("description", "Low-latency Flash model.").put("free_tier_note", "Subject to account limits.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "gemini-2.5-flash-lite").put("display_name", "Gemini 2.5 Flash-Lite").put("description", "Lightweight cost-efficient model.").put("free_tier_note", "Subject to account limits.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+            }
+            "openrouter" -> {
+                models.put(JSONObject().put("id", "google/gemini-2.0-flash-exp:free").put("display_name", "Gemini 2.0 Flash (Free)").put("description", "Free route via OpenRouter when available.").put("free_tier_note", "Availability varies.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "meta-llama/llama-3.3-70b-instruct:free").put("display_name", "Llama 3.3 70B Instruct (Free)").put("description", "Strong multilingual dialogue model.").put("free_tier_note", "Rate limits apply.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", false).put("supports_json", true))
+            }
+            else -> {
+                models.put(JSONObject().put("id", "llama-3.3-70b-versatile").put("display_name", "Llama 3.3 70B Versatile").put("description", "High-quality fast model on Groq.").put("free_tier_note", "Depends on your Groq tier.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", false).put("supports_json", true))
+                models.put(JSONObject().put("id", "llama-3.1-8b-instant").put("display_name", "Llama 3.1 8B Instant").put("description", "Ultra-fast compact model.").put("free_tier_note", "Depends on your Groq tier.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", false).put("supports_json", true))
+            }
+        }
+        promise.resolve(JSONObject().put("provider", provider).put("models", models).toString())
+    }
+
+    @ReactMethod
+    fun listKeys(userId: String, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val arr = s.optJSONArray("keys") ?: JSONArray()
+            val list = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val k = arr.getJSONObject(i)
+                if (k.optString("user_id") == userId) list.add(publicKey(k, s))
+            }
+            list.sortWith(compareBy({ it.optString("provider") }, { it.optInt("priority") }))
+            promise.resolve(JSONObject().put("keys", JSONArray(list)).toString())
+        }
+    }
+
+    @ReactMethod
+    fun createKey(
+        userId: String,
+        provider: String,
+        keyName: String,
+        apiKey: String,
+        preferredModel: String?,
+        projectGroupLabel: String?,
+        isEnabled: Boolean,
+        promise: Promise
+    ) {
+        try {
+            val cleaned = apiKey.trim()
+            if (cleaned.length < 8) return promise.reject("VALIDATION", "API key appears too short.")
+            val enc = encrypt(cleaned)
+            synchronized(lock) {
+                val s = loadStore()
+                val arr = s.optJSONArray("keys") ?: JSONArray()
+                val prov = provider.lowercase(Locale.US)
+                var count = 0
+                for (i in 0 until arr.length()) {
+                    val k = arr.getJSONObject(i)
+                    if (k.optString("user_id") == userId && k.optString("provider") == prov) count++
+                }
+                val rec = JSONObject().apply {
+                    put("id", UUID.randomUUID().toString())
+                    put("user_id", userId)
+                    put("provider", prov)
+                    put("key_name", keyName.trim())
+                    put("encrypted_key", enc)
+                    put("masked_key", maskKey(cleaned))
+                    if (!preferredModel.isNullOrBlank()) put("preferred_model", preferredModel)
+                    if (!projectGroupLabel.isNullOrBlank()) put("project_group_label", projectGroupLabel.trim())
+                    put("priority", count + 1)
+                    put("is_enabled", isEnabled)
+                    put("status", if (isEnabled) "active" else "disabled")
+                    put("cooldown_until_ms", 0L)
+                    put("requests_count", 0)
+                    put("success_count", 0)
+                    put("failure_count", 0)
+                }
+                arr.put(rec)
+                s.put("keys", arr)
+                saveStore(s)
+                promise.resolve(JSONObject().put("key", publicKey(rec, s)).toString())
+            }
+        } catch (ex: Exception) {
+            promise.reject("ERROR", ex.message ?: "Could not save API key.")
+        }
+    }
+
+    @ReactMethod
+    fun updateKey(
+        userId: String,
+        keyId: String,
+        keyName: String?,
+        apiKey: String?,
+        preferredModel: String?,
+        projectGroupLabel: String?,
+        hasEnabled: Boolean,
+        isEnabled: Boolean,
+        promise: Promise
+    ) {
+        try {
+            synchronized(lock) {
+                val s = loadStore()
+                val arr = s.optJSONArray("keys") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val k = arr.getJSONObject(i)
+                    if (k.optString("id") == keyId && k.optString("user_id") == userId) {
+                        if (!keyName.isNullOrBlank()) k.put("key_name", keyName.trim())
+                        if (preferredModel != null) {
+                            if (preferredModel.isBlank()) k.remove("preferred_model") else k.put("preferred_model", preferredModel)
+                        }
+                        if (projectGroupLabel != null) {
+                            if (projectGroupLabel.isBlank()) k.remove("project_group_label") else k.put("project_group_label", projectGroupLabel.trim())
+                        }
+                        if (!apiKey.isNullOrBlank()) {
+                            val c = apiKey.trim()
+                            k.put("encrypted_key", encrypt(c))
+                            k.put("masked_key", maskKey(c))
+                            k.put("status", "active")
+                            k.remove("last_error")
+                            k.put("cooldown_until_ms", 0L)
+                        }
+                        if (hasEnabled) {
+                            k.put("is_enabled", isEnabled)
+                            if (!isEnabled) k.put("status", "disabled")
+                            else if (k.optString("status") == "disabled") k.put("status", "active")
+                        }
+                        saveStore(s)
+                        return promise.resolve(JSONObject().put("key", publicKey(k, s)).toString())
+                    }
+                }
+                promise.reject("NOT_FOUND", "API key not found.")
+            }
+        } catch (ex: Exception) {
+            promise.reject("ERROR", ex.message ?: "Update failed.")
+        }
+    }
+
+    @ReactMethod
+    fun deleteKey(userId: String, keyId: String, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val arr = s.optJSONArray("keys") ?: JSONArray()
+            val next = JSONArray()
+            var removed = false
+            for (i in 0 until arr.length()) {
+                val k = arr.getJSONObject(i)
+                if (k.optString("id") == keyId && k.optString("user_id") == userId) {
+                    removed = true
+                } else {
+                    next.put(k)
+                }
+            }
+            if (!removed) return promise.reject("NOT_FOUND", "API key not found.")
+            s.put("keys", next)
+            saveStore(s)
+            promise.resolve(JSONObject().put("deleted", true).toString())
+        }
+    }
+
+    @ReactMethod
+    fun reorderKeys(userId: String, orderedIdsJson: String, promise: Promise) {
+        synchronized(lock) {
+            val ids = JSONArray(orderedIdsJson)
+            val s = loadStore()
+            val arr = s.optJSONArray("keys") ?: JSONArray()
+            val counters = mutableMapOf<String, Int>()
+            for (j in 0 until ids.length()) {
+                val kid = ids.getString(j)
+                for (i in 0 until arr.length()) {
+                    val k = arr.getJSONObject(i)
+                    if (k.optString("id") == kid && k.optString("user_id") == userId) {
+                        val p = k.optString("provider")
+                        val nextP = (counters[p] ?: 0) + 1
+                        counters[p] = nextP
+                        k.put("priority", nextP)
+                    }
+                }
+            }
+            saveStore(s)
+            val list = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val k = arr.getJSONObject(i)
+                if (k.optString("user_id") == userId) list.add(publicKey(k, s))
+            }
+            list.sortWith(compareBy({ it.optString("provider") }, { it.optInt("priority") }))
+            promise.resolve(JSONObject().put("keys", JSONArray(list)).toString())
+        }
+    }
+
+    @ReactMethod
+    fun getPreferences(userId: String, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val prefsMap = s.optJSONObject("prefs") ?: JSONObject()
+            val pref = prefsMap.optJSONObject(userId) ?: defaultPrefs()
+            promise.resolve(JSONObject().put("preferences", pref).put("ocr_engines_available", JSONObject().put("bundled", true)).toString())
+        }
+    }
+
+    @ReactMethod
+    fun updatePreferences(userId: String, patchJson: String, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val prefsMap = s.optJSONObject("prefs") ?: JSONObject()
+            val pref = prefsMap.optJSONObject(userId) ?: defaultPrefs()
+            val patch = JSONObject(patchJson)
+            val keys = patch.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                pref.put(k, patch.get(k))
+            }
+            prefsMap.put(userId, pref)
+            s.put("prefs", prefsMap)
+            saveStore(s)
+            promise.resolve(JSONObject().put("preferences", pref).toString())
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Real HTTPS Key Testing & Comic Translation
+    // -----------------------------------------------------------------------
+
+    private fun validateKeyRemote(provider: String, apiKey: String): Pair<Boolean, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = when (provider) {
+                "gemini" -> "https://generativelanguage.googleapis.com/v1beta/models?pageSize=5"
+                "openrouter" -> "https://openrouter.ai/api/v1/auth/key"
+                "groq" -> "https://api.groq.com/openai/v1/models"
+                else -> return false to "Unsupported provider: $provider"
+            }
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 20000
+                if (provider == "gemini") setRequestProperty("x-goog-api-key", apiKey)
+                else setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            val code = conn.responseCode
+            when {
+                code in 200..299 -> true to "$provider API key verified and ready!"
+                code == 401 -> false to "This API key is invalid. Please double-check it."
+                code == 403 -> false to "This API key lacks permission for this service."
+                code == 429 -> false to "Rate limit reached temporarily. Try again shortly."
+                else -> false to "Provider returned status $code."
+            }
+        } catch (_: Exception) {
+            false to "Could not reach the AI provider. Check your internet connection."
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    @ReactMethod
+    fun testUnsavedKey(provider: String, apiKey: String, promise: Promise) {
+        Thread {
+            val (ok, msg) = validateKeyRemote(provider.lowercase(Locale.US), apiKey.trim())
+            promise.resolve(JSONObject().put("ok", ok).put("message", msg).toString())
+        }.start()
+    }
+
+    @ReactMethod
+    fun testSavedKey(userId: String, keyId: String, promise: Promise) {
+        Thread {
+            try {
+                val (provider, rawKey) = synchronized(lock) {
+                    val s = loadStore()
+                    val arr = s.optJSONArray("keys") ?: JSONArray()
+                    var found: Pair<String, String>? = null
+                    for (i in 0 until arr.length()) {
+                        val k = arr.getJSONObject(i)
+                        if (k.optString("id") == keyId && k.optString("user_id") == userId) {
+                            found = k.optString("provider") to decrypt(k.optString("encrypted_key"))
+                            break
+                        }
+                    }
+                    found ?: return@Thread promise.reject("NOT_FOUND", "API key not found.")
+                }
+                val (ok, msg) = validateKeyRemote(provider, rawKey)
+                val outKey = synchronized(lock) {
+                    val s = loadStore()
+                    val arr = s.optJSONArray("keys") ?: JSONArray()
+                    var pk = JSONObject()
+                    for (i in 0 until arr.length()) {
+                        val k = arr.getJSONObject(i)
+                        if (k.optString("id") == keyId && k.optString("user_id") == userId) {
+                            if (ok) {
+                                k.put("status", if (k.optBoolean("is_enabled", true)) "active" else "disabled")
+                                k.remove("last_error")
+                                k.put("cooldown_until_ms", 0L)
+                            } else {
+                                k.put("last_error", msg)
+                                if (msg.contains("invalid")) k.put("status", "invalid")
+                            }
+                            pk = publicKey(k, s)
+                            break
+                        }
+                    }
+                    saveStore(s)
+                    pk
+                }
+                promise.resolve(JSONObject().put("ok", ok).put("message", msg).put("key", outKey).toString())
+            } catch (ex: Exception) {
+                promise.reject("ERROR", ex.message ?: "Test failed.")
+            }
+        }.start()
+    }
+
+    private fun extractJsonObject(raw: String): String {
+        val s = raw.trim()
+        val start = s.indexOf('{')
+        val end = s.lastIndexOf('}')
+        return if (start >= 0 && end > start) s.substring(start, end + 1) else s
+    }
+
+    private fun callProviderTranslate(
+        provider: String,
+        apiKey: String,
+        model: String,
+        bubbles: JSONArray,
+        sourceLang: String,
+        targetLang: String,
+        glossary: JSONArray
+    ): Triple<JSONArray, Int, String> {
+        val sys = "You are a senior comic/manga localization translator. Translate all dialogue bubbles from $sourceLang into natural, expressive $targetLang. Preserve tone, personality, humor, and honorifics. Keep every bubble id identical. Return ONLY valid JSON: {\"translations\":[{\"id\":\"bubble_1\",\"original\":\"...\",\"translated\":\"...\",\"character\":\"...\",\"tone\":\"...\"}]}"
+        val userText = "Localize every speech bubble below:\n" + JSONObject().apply {
+            put("bubbles", bubbles)
+            put("glossary", glossary)
+        }.toString()
+
+        var conn: HttpURLConnection? = null
+        try {
+            val usedModel: String
+            val bodyJson: JSONObject
+            val urlStr: String
+            if (provider == "gemini") {
+                usedModel = if (model.isBlank() || model == "auto") "gemini-2.5-flash" else model
+                urlStr = "https://generativelanguage.googleapis.com/v1beta/models/$usedModel:generateContent"
+                bodyJson = JSONObject().apply {
+                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                    put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText)))))
+                    put("generationConfig", JSONObject().put("temperature", 0.35).put("responseMimeType", "application/json"))
+                }
+            } else {
+                val defaultM = if (provider == "openrouter") "google/gemini-2.0-flash-exp:free" else "llama-3.3-70b-versatile"
+                usedModel = if (model.isBlank() || model == "auto") defaultM else model
+                urlStr = if (provider == "openrouter") "https://openrouter.ai/api/v1/chat/completions" else "https://api.groq.com/openai/v1/chat/completions"
+                bodyJson = JSONObject().apply {
+                    put("model", usedModel)
+                    put("temperature", 0.35)
+                    put("response_format", JSONObject().put("type", "json_object"))
+                    put("messages", JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", sys))
+                        put(JSONObject().put("role", "user").put("content", userText))
+                    })
+                }
+            }
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 20000
+                readTimeout = 30000
+                setRequestProperty("Content-Type", "application/json")
+                if (provider == "gemini") setRequestProperty("x-goog-api-key", apiKey)
+                else setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson.toString()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val respText = if (stream != null) BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
+            if (code !in 200..299) throw ProviderHttpException(code, "$provider returned status $code.")
+
+            val data = JSONObject(respText)
+            val rawOut: String
+            val tokens: Int
+            if (provider == "gemini") {
+                rawOut = data.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).optString("text")
+                val u = data.optJSONObject("usageMetadata")
+                tokens = (u?.optInt("promptTokenCount") ?: 0) + (u?.optInt("candidatesTokenCount") ?: 0)
+            } else {
+                rawOut = data.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                val u = data.optJSONObject("usage")
+                tokens = (u?.optInt("prompt_tokens") ?: 0) + (u?.optInt("completion_tokens") ?: 0)
+            }
+
+            val parsed = JSONObject(extractJsonObject(rawOut))
+            val trList = parsed.getJSONArray("translations")
+            val merged = JSONArray()
+            for (i in 0 until bubbles.length()) {
+                val b = bubbles.getJSONObject(i)
+                val bid = b.getString("id")
+                for (j in 0 until trList.length()) {
+                    val item = trList.getJSONObject(j)
+                    if (item.optString("id") == bid) {
+                        val trText = item.optString("translated").trim()
+                        if (trText.isNotEmpty()) {
+                            merged.put(JSONObject().apply {
+                                put("id", bid)
+                                put("original", item.optString("original", b.optString("text")))
+                                put("translated", trText)
+                                put("character", item.optString("character", b.optString("speaker_hint", "Unknown")))
+                                put("tone", item.optString("tone", "neutral"))
+                                put("bbox", b.getJSONObject("bbox"))
+                            })
+                        }
+                        break
+                    }
+                }
+            }
+            if (merged.length() != bubbles.length()) throw ProviderHttpException(500, "AI translation was incomplete. Please retry.")
+            return Triple(merged, tokens, usedModel)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private class ProviderHttpException(val code: Int, message: String) : Exception(message)
+
+    @ReactMethod
+    fun translatePage(payloadJson: String, promise: Promise) {
+        Thread {
+            try {
+                val p = JSONObject(payloadJson)
+                val userId = p.getString("user_id")
+                val comicId = p.optString("comic_id")
+                val chapterId = p.optString("chapter_id")
+                val pageId = p.getString("page_id")
+                val imageUrl = p.optString("image_url")
+                val srcLang = p.optString("source_language", "ja")
+                val tgtLang = p.optString("target_language", "en")
+                val bubbles = p.getJSONArray("bubbles")
+                val glossary = p.optJSONArray("glossary") ?: JSONArray()
+                val glossaryVer = p.optInt("glossary_version", 1)
+                val forceRefresh = p.optBoolean("force_refresh", false)
+                val cacheKey = "$pageId|$srcLang|$tgtLang|$glossaryVer"
+
+                if (!forceRefresh) {
+                    synchronized(lock) {
+                        val s = loadStore()
+                        val cache = s.optJSONObject("cache") ?: JSONObject()
+                        if (cache.has(cacheKey)) {
+                            val hit = JSONObject(cache.getJSONObject(cacheKey).toString())
+                            hit.put("cache_hit", true)
+                            val usage = s.optJSONArray("usage") ?: JSONArray()
+                            usage.put(JSONObject().apply {
+                                put("user_id", userId)
+                                put("provider", hit.optString("provider", "cache"))
+                                put("tokens", 0)
+                                put("pages", 1)
+                                put("cache_hit", true)
+                                put("success", true)
+                                put("day", todayLabel())
+                            })
+                            s.put("usage", usage)
+                            saveStore(s)
+                            return@Thread promise.resolve(hit.toString())
+                        }
+                    }
+                }
+
+                data class Candidate(val id: String, val provider: String, val model: String, val rawKey: String, val fp: String)
+                val (candidates, respectGroups, rotationEnabled) = synchronized(lock) {
+                    val s = loadStore()
+                    val prefsMap = s.optJSONObject("prefs") ?: JSONObject()
+                    val pref = prefsMap.optJSONObject(userId) ?: defaultPrefs()
+                    val order = mutableListOf(pref.optString("preferred_provider", "gemini"))
+                    val po = pref.optJSONArray("provider_order") ?: JSONArray(listOf("gemini", "openrouter", "groq"))
+                    for (i in 0 until po.length()) {
+                        val pv = po.getString(i)
+                        if (!order.contains(pv)) order.add(pv)
+                    }
+                    val respect = pref.optBoolean("respect_quota_groups", true)
+                    val rotate = pref.optBoolean("rotation_enabled", true)
+                    val allKeys = s.optJSONArray("keys") ?: JSONArray()
+                    val list = mutableListOf<Candidate>()
+                    for (pv in order) {
+                        val match = mutableListOf<JSONObject>()
+                        for (i in 0 until allKeys.length()) {
+                            val k = allKeys.getJSONObject(i)
+                            if (k.optString("user_id") == userId && k.optString("provider") == pv && k.optBoolean("is_enabled", true)) {
+                                match.add(k)
+                            }
+                        }
+                        match.sortBy { it.optInt("priority", 1) }
+                        for (k in match) {
+                            val st = k.optString("status", "active")
+                            if (st == "invalid" || st == "forbidden") continue
+                            val fp = groupFp(userId, pv, k.optString("project_group_label"), k.getString("id"))
+                            if (respect && isCooldownActive(s, fp, k.optLong("cooldown_until_ms", 0L))) continue
+                            if (!respect && k.optLong("cooldown_until_ms", 0L) > System.currentTimeMillis()) continue
+                            try {
+                                list.add(Candidate(k.getString("id"), pv, k.optString("preferred_model", "auto"), decrypt(k.getString("encrypted_key")), fp))
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    Triple(list, respect, rotate)
+                }
+
+                if (candidates.isEmpty()) {
+                    return@Thread promise.resolve(JSONObject().apply {
+                        put("success", false)
+                        put("page_id", pageId)
+                        put("comic_id", comicId)
+                        put("chapter_id", chapterId)
+                        put("source_language", srcLang)
+                        put("target_language", tgtLang)
+                        put("cache_hit", false)
+                        put("cache_scope", "private")
+                        put("bubbles", JSONArray())
+                        put("original_image_url", imageUrl)
+                        put("error_message", "Add a Google Gemini, OpenRouter, or Groq API key in Settings → AI & Translation to translate comic pages.")
+                    }.toString())
+                }
+
+                val exhausted = mutableSetOf<String>()
+                var lastErr = "All configured providers are currently unavailable."
+                for (c in candidates) {
+                    if (respectGroups && exhausted.contains(c.fp)) continue
+                    try {
+                        val (merged, tokens, usedModel) = callProviderTranslate(c.provider, c.rawKey, c.model, bubbles, srcLang, tgtLang, glossary)
+                        val result = JSONObject().apply {
+                            put("success", true)
+                            put("page_id", pageId)
+                            put("comic_id", comicId)
+                            put("chapter_id", chapterId)
+                            put("source_language", srcLang)
+                            put("target_language", tgtLang)
+                            put("cache_hit", false)
+                            put("cache_scope", "private")
+                            put("provider", c.provider)
+                            put("model", usedModel)
+                            put("ocr_engine", "bundled-bubble-index")
+                            put("bubbles", merged)
+                            put("original_image_url", imageUrl)
+                        }
+                        synchronized(lock) {
+                            val s = loadStore()
+                            val arr = s.optJSONArray("keys") ?: JSONArray()
+                            for (i in 0 until arr.length()) {
+                                val k = arr.getJSONObject(i)
+                                if (k.optString("id") == c.id) {
+                                    k.put("requests_count", k.optInt("requests_count") + 1)
+                                    k.put("success_count", k.optInt("success_count") + 1)
+                                    k.put("status", "active")
+                                    k.put("last_used_at", isoNow())
+                                    k.remove("last_error")
+                                    k.put("cooldown_until_ms", 0L)
+                                    break
+                                }
+                            }
+                            s.optJSONObject("quota_cooldowns")?.remove(c.fp)
+                            val cache = s.optJSONObject("cache") ?: JSONObject()
+                            cache.put(cacheKey, result)
+                            s.put("cache", cache)
+                            val usage = s.optJSONArray("usage") ?: JSONArray()
+                            usage.put(JSONObject().apply {
+                                put("user_id", userId)
+                                put("provider", c.provider)
+                                put("tokens", tokens)
+                                put("pages", 1)
+                                put("cache_hit", false)
+                                put("success", true)
+                                put("day", todayLabel())
+                            })
+                            s.put("usage", usage)
+                            saveStore(s)
+                        }
+                        return@Thread promise.resolve(result.toString())
+                    } catch (ex: ProviderHttpException) {
+                        lastErr = ex.message ?: lastErr
+                        synchronized(lock) {
+                            val s = loadStore()
+                            val arr = s.optJSONArray("keys") ?: JSONArray()
+                            for (i in 0 until arr.length()) {
+                                val k = arr.getJSONObject(i)
+                                if (k.optString("id") == c.id) {
+                                    k.put("requests_count", k.optInt("requests_count") + 1)
+                                    k.put("failure_count", k.optInt("failure_count") + 1)
+                                    k.put("last_error", lastErr)
+                                    when (ex.code) {
+                                        401 -> k.put("status", "invalid")
+                                        403 -> k.put("status", "forbidden")
+                                        429 -> {
+                                            k.put("status", "rate_limited")
+                                            val until = System.currentTimeMillis() + 60_000L
+                                            k.put("cooldown_until_ms", until)
+                                            val cds = s.optJSONObject("quota_cooldowns") ?: JSONObject()
+                                            cds.put(c.fp, until)
+                                            s.put("quota_cooldowns", cds)
+                                            exhausted.add(c.fp)
+                                        }
+                                    }
+                                    break
+                                }
+                            }
+                            val usage = s.optJSONArray("usage") ?: JSONArray()
+                            usage.put(JSONObject().apply {
+                                put("user_id", userId)
+                                put("provider", c.provider)
+                                put("tokens", 0)
+                                put("pages", 0)
+                                put("cache_hit", false)
+                                put("success", false)
+                                put("day", todayLabel())
+                            })
+                            s.put("usage", usage)
+                            saveStore(s)
+                        }
+                        if (ex.code == 400 || !rotationEnabled) break
+                    } catch (ex: Exception) {
+                        lastErr = ex.message ?: "Translation request failed."
+                        if (!rotationEnabled) break
+                    }
+                }
+                promise.resolve(JSONObject().apply {
+                    put("success", false)
+                    put("page_id", pageId)
+                    put("comic_id", comicId)
+                    put("chapter_id", chapterId)
+                    put("source_language", srcLang)
+                    put("target_language", tgtLang)
+                    put("cache_hit", false)
+                    put("cache_scope", "private")
+                    put("bubbles", JSONArray())
+                    put("original_image_url", imageUrl)
+                    put("error_message", lastErr)
+                }.toString())
+            } catch (ex: Exception) {
+                promise.reject("ERROR", ex.message ?: "Translation failed.")
+            }
+        }.start()
+    }
+
+    @ReactMethod
+    fun getDashboard(userId: String, promise: Promise) {
+        synchronized(lock) {
+            val s = loadStore()
+            val usage = s.optJSONArray("usage") ?: JSONArray()
+            var totalReq = 0
+            var okReq = 0
+            var failReq = 0
+            var cacheHits = 0
+            var pages = 0
+            var tokens = 0
+            val dayMap = mutableMapOf<String, IntArray>()
+            val provCounts = mutableMapOf<String, IntArray>() // req, ok, fail, pages, tokens
+
+            for (i in 0 until usage.length()) {
+                val r = usage.getJSONObject(i)
+                if (r.optString("user_id") != userId) continue
+                totalReq++
+                val isHit = r.optBoolean("cache_hit")
+                val ok = r.optBoolean("success")
+                val p = r.optInt("pages")
+                val t = r.optInt("tokens")
+                if (isHit) cacheHits++
+                if (ok && !isHit) okReq++
+                if (!ok) failReq++
+                pages += p
+                tokens += t
+                val day = r.optString("day", todayLabel())
+                val dm = dayMap.getOrPut(day) { IntArray(3) }
+                dm[0] += p
+                if (isHit) dm[1]++
+                dm[2] += t
+                val pv = r.optString("provider", "gemini")
+                val pm = provCounts.getOrPut(pv) { IntArray(5) }
+                pm[0]++
+                if (ok) pm[1]++ else pm[2]++
+                pm[3] += p
+                pm[4] += t
+            }
+
+            val hitRate = if (totalReq > 0) Math.round((cacheHits.toDouble() / totalReq) * 1000.0) / 10.0 else 0.0
+            val trend = JSONArray()
+            dayMap.toSortedMap().forEach { (d, v) ->
+                trend.put(JSONObject().put("day", d).put("pages", v[0]).put("cache_hits", v[1]).put("tokens", v[2]))
+            }
+            val provArr = JSONArray()
+            listOf("gemini", "openrouter", "groq", "local").forEach { pv ->
+                val v = provCounts[pv] ?: IntArray(5)
+                provArr.put(JSONObject().apply {
+                    put("provider", pv)
+                    put("display_name", if (pv == "local") "Local Offline Engine" else pv.replaceFirstChar { it.uppercase() })
+                    put("requests", v[0])
+                    put("successful", v[1])
+                    put("failed", v[2])
+                    put("input_tokens", v[4])
+                    put("output_tokens", 0)
+                    put("translated_pages", v[3])
+                    put("quota_source", "local_observed")
+                    put("quota_note", "Quota information unavailable — showing locally observed usage.")
+                })
+            }
+            val allKeys = s.optJSONArray("keys") ?: JSONArray()
+            val keyStats = JSONArray()
+            for (i in 0 until allKeys.length()) {
+                val k = allKeys.getJSONObject(i)
+                if (k.optString("user_id") != userId) continue
+                val fp = groupFp(userId, k.optString("provider"), k.optString("project_group_label"), k.getString("id"))
+                keyStats.put(JSONObject().apply {
+                    put("id", k.getString("id"))
+                    put("provider", k.optString("provider"))
+                    put("key_name", k.optString("key_name"))
+                    put("masked_key", k.optString("masked_key"))
+                    put("status", k.optString("status"))
+                    put("priority", k.optInt("priority", 1))
+                    put("requests_made", k.optInt("requests_count"))
+                    put("successful_requests", k.optInt("success_count"))
+                    put("failed_requests", k.optInt("failure_count"))
+                    put("cooldown_active", isCooldownActive(s, fp, k.optLong("cooldown_until_ms", 0L)))
+                    put("quota_group_status", if (isCooldownActive(s, fp, 0L)) "rate_limited" else "available")
+                    put("quota_source", "local_observed")
+                    put("quota_note", "Locally observed usage.")
+                })
+            }
+
+            val res = JSONObject().apply {
+                put("summary", JSONObject().apply {
+                    put("total_translated_pages", pages)
+                    put("total_requests", totalReq)
+                    put("successful_requests", okReq)
+                    put("failed_requests", failReq)
+                    put("cache_hits", cacheHits)
+                    put("cache_misses", (totalReq - cacheHits).coerceAtLeast(0))
+                    put("cache_hit_rate", hitRate)
+                    put("estimated_input_tokens", tokens)
+                    put("estimated_output_tokens", 0)
+                    put("estimated_total_tokens", tokens)
+                    put("local_translations_completed", 0)
+                    put("shared_cache_entries", s.optJSONObject("cache")?.length() ?: 0)
+                })
+                put("quota_transparency", JSONObject().apply {
+                    put("has_official_quota", false)
+                    put("label", "Locally observed usage")
+                    put("message", "Quota information unavailable from provider APIs. Showing your locally observed usage.")
+                })
+                put("providers", provArr)
+                put("keys", keyStats)
+                put("daily_trend", trend)
+            }
+            promise.resolve(res.toString())
+        }
+    }
+}

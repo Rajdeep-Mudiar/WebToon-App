@@ -12,7 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRoute } from '@react-navigation/native';
 
-import { api, resolveMediaUrl } from '../api/client';
+import { api, toImageSource } from '../api/client';
 import type { Comic } from '../api/types';
 import { EmptyState, PillChip, SkeletonCard } from '../components/ui';
 import { LocalImages } from '../theme/assets';
@@ -130,7 +130,7 @@ export const ExploreScreen: React.FC = () => {
               style={styles.rowCard}
             >
               <Image
-                source={{ uri: resolveMediaUrl(item.cover_url) }}
+                source={toImageSource(item.cover_url)}
                 style={styles.thumb}
                 resizeMode="cover"
               />

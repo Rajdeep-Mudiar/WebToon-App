@@ -14,7 +14,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 
-import { api, getApiBaseUrl, resolveMediaUrl, setApiBaseUrl } from '../api/client';
+import {
+  api,
+  getApiBaseUrl,
+  getConnectionMode,
+  setApiBaseUrl,
+  setConnectionMode,
+  toImageSource,
+} from '../api/client';
 import type { Comic } from '../api/types';
 import { CardSurface, PrimaryButton } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -36,6 +43,7 @@ export const ProfileScreen: React.FC = () => {
   const { showToast } = useToast();
   const [bookmarks, setBookmarks] = useState<Comic[]>([]);
   const [editingServer, setEditingServer] = useState(false);
+  const [connMode, setConnMode] = useState<'builtin' | 'remote'>(getConnectionMode());
   const [serverUrl, setServerUrl] = useState(getApiBaseUrl());
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -167,9 +175,9 @@ export const ProfileScreen: React.FC = () => {
               <Ionicons name="server" size={18} color={colors.mintDeep} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.menuTitle}>Backend Server URL</Text>
+              <Text style={styles.menuTitle}>Connection Mode</Text>
               <Text style={styles.menuSub} numberOfLines={1}>
-                {getApiBaseUrl()}
+                {connMode === 'builtin' ? 'Built-in (No Server Needed)' : getApiBaseUrl()}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.primaryMuted} />
@@ -213,13 +221,40 @@ export const ProfileScreen: React.FC = () => {
 
         {editingServer ? (
           <CardSurface style={{ marginBottom: spacing.xl }}>
-            <TextInput
-              value={serverUrl}
-              onChangeText={setServerUrl}
-              autoCapitalize="none"
-              style={styles.input}
-            />
-            <PrimaryButton label="Save Server URL" compact onPress={saveServer} style={{ marginTop: 10 }} />
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+              <PrimaryButton
+                label="Built-in"
+                compact
+                variant={connMode === 'builtin' ? 'primary' : 'soft'}
+                onPress={async () => {
+                  setConnMode('builtin');
+                  await setConnectionMode('builtin');
+                  showToast('Switched to Built-in mode!', 'success');
+                }}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Custom Server"
+                compact
+                variant={connMode === 'remote' ? 'primary' : 'soft'}
+                onPress={async () => {
+                  setConnMode('remote');
+                  await setConnectionMode('remote');
+                }}
+                style={{ flex: 1 }}
+              />
+            </View>
+            {connMode === 'remote' ? (
+              <>
+                <TextInput
+                  value={serverUrl}
+                  onChangeText={setServerUrl}
+                  autoCapitalize="none"
+                  style={styles.input}
+                />
+                <PrimaryButton label="Save Server URL" compact onPress={saveServer} style={{ marginTop: 10 }} />
+              </>
+            ) : null}
           </CardSurface>
         ) : null}
 
@@ -238,7 +273,7 @@ export const ProfileScreen: React.FC = () => {
                 style={styles.bmCard}
               >
                 <Image
-                  source={{ uri: resolveMediaUrl(c.cover_url) }}
+                  source={toImageSource(c.cover_url)}
                   style={styles.bmImg}
                   resizeMode="cover"
                 />

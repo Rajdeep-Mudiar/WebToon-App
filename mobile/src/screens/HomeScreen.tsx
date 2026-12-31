@@ -13,7 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 
-import { api, resolveMediaUrl } from '../api/client';
+import { api, toImageSource } from '../api/client';
 import type { Comic } from '../api/types';
 import { PillChip, SectionHeader, SkeletonCard } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -96,7 +96,7 @@ export const HomeScreen: React.FC = () => {
             style={styles.heroCard}
           >
             <Image
-              source={{ uri: resolveMediaUrl(hero.banner_url || hero.cover_url) }}
+              source={toImageSource(hero.banner_url || hero.cover_url)}
               style={styles.heroImg}
               resizeMode="cover"
             />
@@ -145,7 +145,7 @@ export const HomeScreen: React.FC = () => {
                   style={styles.popCard}
                 >
                   <Image
-                    source={{ uri: resolveMediaUrl(c.cover_url) }}
+                    source={toImageSource(c.cover_url)}
                     style={styles.popImg}
                     resizeMode="cover"
                   />
@@ -208,7 +208,7 @@ export const HomeScreen: React.FC = () => {
                 style={styles.latestCard}
               >
                 <Image
-                  source={{ uri: resolveMediaUrl(c.cover_url) }}
+                  source={toImageSource(c.cover_url)}
                   style={styles.latestImg}
                   resizeMode="cover"
                 />
