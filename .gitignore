@@ -20,6 +20,7 @@ SETUP.md
 *.aab
 *.idsig
 *.exe
+*.msi
 
 # Node / Expo / Android build outputs
 mobile/node_modules/
@@ -31,4 +32,9 @@ mobile/android/.gradle/
 mobile/android/app/build/
 mobile/android/build/
 mobile/android/local.properties
+
+# Desktop App build outputs
+desktop app/node_modules/
+desktop app/dist/
+desktop app/src-tauri/target/
 *.log

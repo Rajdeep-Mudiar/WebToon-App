@@ -1,0 +1,223 @@
+export type TranslationMode = 'auto' | 'my_keys' | 'local';
+export type DisplayMode =
+  | 'original'
+  | 'translated'
+  | 'bilingual'
+  | 'translated_bubbles'
+  | 'bubble_overlay';
+
+export interface User {
+  id: string;
+  email: string;
+  username: string;
+  display_name: string;
+  avatar_key: string;
+  role: string;
+}
+
+export interface Comic {
+  id: string;
+  slug: string;
+  title: string;
+  authors: string;
+  comic_type: string;
+  genres: string[];
+  synopsis: string;
+  status: string;
+  original_language: string;
+  cover_url: string;
+  banner_url: string;
+  rating: number;
+  views: number;
+  is_featured: boolean;
+  chapter_count: number;
+  updated_label: string;
+  bookmarked: boolean;
+  glossary_version?: number;
+  chapters?: Array<{
+    id: string;
+    chapter_number: number;
+    title: string;
+    page_count: number;
+  }>;
+}
+
+export interface ComicPage {
+  id: string;
+  page_number: number;
+  image_url: string;
+  width: number;
+  height: number;
+  image_hash: string;
+}
+
+export interface ChapterDetail {
+  id: string;
+  comic_id: string;
+  comic_title: string;
+  original_language: string;
+  chapter_number: number;
+  title: string;
+  prev_chapter_id?: string | null;
+  next_chapter_id?: string | null;
+  pages: ComicPage[];
+}
+
+export interface ProviderConfig {
+  id: string;
+  display_name: string;
+  description: string;
+  docs_url: string;
+  key_prefix_hint: string;
+  preferred_model: string;
+  auto_select_model: boolean;
+  is_enabled: boolean;
+  priority: number;
+  key_count: number;
+  active_key_count: number;
+}
+
+export interface ProviderModel {
+  id: string;
+  display_name: string;
+  description: string;
+  free_tier_note: string;
+  is_recommended: boolean;
+  is_deprecated: boolean;
+}
+
+export interface APIKeyItem {
+  id: string;
+  provider: string;
+  key_name: string;
+  masked_key: string;
+  preferred_model?: string | null;
+  project_group_label?: string | null;
+  quota_group_status: string;
+  priority: number;
+  is_enabled: boolean;
+  status: string;
+  last_used_at?: string | null;
+  last_error?: string | null;
+  requests_count: number;
+  success_count: number;
+  failure_count: number;
+}
+
+export interface TranslationPreferences {
+  preferred_provider: string;
+  provider_order: string[];
+  translation_mode: TranslationMode;
+  source_language: string;
+  target_language: string;
+  display_mode: DisplayMode;
+  ocr_engine: string;
+  auto_translate_next: boolean;
+  rotation_enabled: boolean;
+  respect_quota_groups: boolean;
+  allow_local_fallback: boolean;
+}
+
+export interface TranslatedBubble {
+  id: string;
+  original: string;
+  translated: string;
+  character: string;
+  tone: string;
+  bbox: { x: number; y: number; w: number; h: number };
+}
+
+export interface PageTranslationResult {
+  success: boolean;
+  page_id: string;
+  comic_id: string;
+  chapter_id: string;
+  source_language: string;
+  target_language: string;
+  cache_hit: boolean;
+  cache_scope: string;
+  provider?: string | null;
+  model?: string | null;
+  ocr_engine?: string | null;
+  bubbles: TranslatedBubble[];
+  original_image_url: string;
+  translated_image_url?: string | null;
+  error_message?: string | null;
+  technical_error?: string | null;
+}
+
+export interface GlossaryEntry {
+  id: string;
+  comic_id: string;
+  original_term: string;
+  translated_term: string;
+  term_type: 'character' | 'attack' | 'honorific' | 'term';
+  description: string;
+  version: number;
+}
+
+export interface LocalModelItem {
+  id: string;
+  name: string;
+  model_type: 'ocr' | 'translation';
+  engine: string;
+  source_language: string;
+  target_language: string;
+  size_mb: number;
+  required_storage_mb: number;
+  description: string;
+  install_command: string;
+  status: string;
+  progress: number;
+}
+
+export interface DashboardData {
+  summary: {
+    total_translated_pages: number;
+    total_requests: number;
+    successful_requests: number;
+    failed_requests: number;
+    cache_hits: number;
+    cache_misses: number;
+    cache_hit_rate: number;
+    estimated_input_tokens: number;
+    estimated_output_tokens: number;
+    estimated_total_tokens: number;
+    local_translations_completed: number;
+    shared_cache_entries: number;
+  };
+  quota_transparency: {
+    has_official_quota: boolean;
+    label: string;
+    message: string;
+  };
+  providers: Array<{
+    provider: string;
+    display_name: string;
+    requests: number;
+    successful: number;
+    failed: number;
+    input_tokens: number;
+    output_tokens: number;
+    translated_pages: number;
+    quota_note: string;
+  }>;
+  keys: Array<{
+    id: string;
+    provider: string;
+    key_name: string;
+    masked_key: string;
+    status: string;
+    priority: number;
+    requests_made: number;
+    cooldown_active: boolean;
+    quota_note: string;
+  }>;
+  daily_trend: Array<{ day: string; pages: number; cache_hits: number; tokens: number }>;
+}
+
+export interface LanguageOption {
+  code: string;
+  name: string;
+  native: string;
+}

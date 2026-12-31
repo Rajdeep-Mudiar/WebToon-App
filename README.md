@@ -12,7 +12,9 @@ Visual design is inspired directly by the pastel lavender-pink shoujo comic aest
 08_WebToon/
 ├── images/          # Original visual design references (preserved)
 ├── backend/         # FastAPI backend, encrypted multi-key manager, OCR/render pipeline, queue, tests
-└── mobile/          # Expo React Native TypeScript mobile app (iOS, Android, Web)
+├── mobile/          # Expo React Native TypeScript mobile app (iOS, Android, Web)
+├── desktop app/     # Tauri 2 + React + Vite desktop app (Windows, with signed auto-updater)
+└── site/            # Comic-themed GitHub Pages download site
 ```
 
 ---
@@ -136,3 +138,19 @@ KawaiiToon checks GitHub Releases for newer `.apk` releases:
 - Silent check on app startup (toggleable under **Profile → Auto-Check Updates**).
 - Manual **Check for Updates** button under **Profile → Settings**.
 - Shows release notes, a direct-GitHub download warning (with *Do not show again*), live download progress, and opens Android's installer while preserving local settings.
+
+---
+
+## 8. Desktop App (`desktop app/`)
+
+A pastel **Tauri 2 + React + TypeScript** desktop reader with a collapsible lavender sidebar (`Ctrl+B`), drag-and-drop API key priority reordering, side-by-side bilingual comic reader, and built-in one-click updates:
+
+```bash
+cd "desktop app"
+npm install
+npm run dev        # Browser UI preview at http://127.0.0.1:1420
+npm run tauri dev  # Native desktop window
+npm run tauri build
+```
+
+Desktop releases are triggered on `v*` tags (separate from `mobile-v*` tags used for Android APK releases).
