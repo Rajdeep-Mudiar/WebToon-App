@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
+import { RemoteImage } from '../components/RemoteImage';
 import type {
   ChapterDetail,
   DisplayMode,
@@ -275,12 +276,11 @@ export const ReaderPage: React.FC<Props> = ({
           {webtoonScroll ? (
             <div className="w-full max-w-[740px] flex flex-col items-center gap-1">
               {chapter.pages.map((pg) => (
-                <img
+                <RemoteImage
                   key={pg.id}
                   src={mediaUrl(pg.image_url)}
                   alt={`Page ${pg.page_number}`}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
+                  minHeightClass="min-h-[380px] w-full"
                   className="w-full h-auto block rounded-lg shadow-sm bg-white"
                 />
               ))}
@@ -292,10 +292,10 @@ export const ReaderPage: React.FC<Props> = ({
               }`}
             >
               <div className="relative max-w-[680px] w-full rounded-2xl overflow-hidden shadow-md border border-violet-soft bg-white">
-                <img
+                <RemoteImage
                   src={mediaUrl(showTranslatedImg ? currentRes!.translated_image_url : currentPage.image_url)}
                   alt={`Page ${currentPage.page_number}`}
-                  referrerPolicy="no-referrer"
+                  minHeightClass="min-h-[420px] w-full"
                   className="w-full h-auto block"
                 />
                 {displayMode === 'bubble_overlay' &&

@@ -112,7 +112,20 @@ export function toImageSource(url?: string | null): ImageSourcePropType {
   if (url && url.startsWith('asset:') && BUNDLED_PAGE_ASSETS[url]) {
     return BUNDLED_PAGE_ASSETS[url];
   }
-  return { uri: resolveMediaUrl(url) };
+  const resolved = resolveMediaUrl(url);
+  if (
+    resolved.includes('mangadex.org') ||
+    resolved.includes('mangadex.network')
+  ) {
+    return {
+      uri: resolved,
+      headers: {
+        'User-Agent': 'KawaiiToon/1.0 (+https://github.com/Rajdeep-Mudiar/WebToon-App)',
+        Referer: 'https://mangadex.org/',
+      },
+    };
+  }
+  return { uri: resolved };
 }
 
 function activeLocalUserId(): string {

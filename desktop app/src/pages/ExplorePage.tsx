@@ -4,6 +4,7 @@ import { Search, X } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
 import type { Comic } from '../api/types';
 import { EmptyState } from '../components/ui';
+import { RemoteImage } from '../components/RemoteImage';
 
 interface Props {
   initialGenre?: string;
@@ -176,13 +177,10 @@ export const ExplorePage: React.FC<Props> = ({ initialGenre, onOpenComic }) => {
               onClick={() => onOpenComic(c.id)}
               className="clay-card p-3 flex items-center gap-4 cursor-pointer"
             >
-              <img
+              <RemoteImage
                 src={mediaUrl(c.cover_url)}
                 alt={c.title}
-                referrerPolicy="no-referrer"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = '/assets/hero_magic_languages.png';
-                }}
+                minHeightClass="w-24 h-28"
                 className="w-24 h-28 rounded-2xl object-cover shrink-0 bg-violet-soft"
               />
               <div className="min-w-0 flex-1">

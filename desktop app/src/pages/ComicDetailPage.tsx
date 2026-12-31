@@ -3,6 +3,7 @@ import { ArrowLeft, Bookmark, BookOpen, Languages, Sparkles } from 'lucide-react
 import { api, mediaUrl } from '../api/client';
 import type { Comic } from '../api/types';
 import { StatusBadge } from '../components/ui';
+import { RemoteImage } from '../components/RemoteImage';
 
 interface Props {
   comicId: string;
@@ -66,10 +67,10 @@ export const ComicDetailPage: React.FC<Props> = ({
 
       <div className="clay-card overflow-hidden">
         <div className="relative h-64">
-          <img
+          <RemoteImage
             src={mediaUrl(comic.banner_url || comic.cover_url)}
             alt={comic.title}
-            referrerPolicy="no-referrer"
+            minHeightClass="h-full w-full"
             className="w-full h-full object-cover"
           />
           <div className="absolute top-4 right-4">

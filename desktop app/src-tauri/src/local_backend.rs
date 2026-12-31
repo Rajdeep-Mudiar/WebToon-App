@@ -1089,6 +1089,49 @@ pub async fn local_translate_page(
     }))
 }
 
+fn is_allowed_mangadex_image_url(url: &str) -> bool {
+    if !url.starts_with("https://") {
+        return false;
+    }
+    let without_scheme = &url["https://".len()..];
+    let host = without_scheme.split('/').next().unwrap_or("").to_lowercase();
+    host == "uploads.mangadex.org"
+        || host.ends_with(".mangadex.network")
+        || host.ends_with(".mangadex.org")
+}
+
+#[tauri::command]
+pub async fn online_fetch_image(url: String) -> Result<String, String> {
+    if !is_allowed_mangadex_image_url(&url) {
+        return Err("Unsupported image host.".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .user_agent("KawaiiToon/1.0 (+https://github.com/Rajdeep-Mudiar/WebToon-App)")
+        .build()
+        .map_err(|e| format!("Network client error: {}", e))?;
+    let resp = client
+        .get(&url)
+        .header("Referer", "https://mangadex.org/")
+        .send()
+        .await
+        .map_err(|e| format!("Image load failed: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Image server returned HTTP {}.", resp.status().as_u16()));
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp.bytes().await.map_err(|e| format!("Read failed: {}", e))?;
+    Ok(format!("data:{};base64,{}", content_type, B64.encode(bytes)))
+}
+
 #[tauri::command]
 pub async fn online_fetch_json(url: String) -> Result<Value, String> {
     let allowed = url.starts_with("https://api.mangadex.org/")

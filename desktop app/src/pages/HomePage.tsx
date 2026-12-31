@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowRight, BookOpen, KeyRound, Sparkles } from 'lucide-react';
 import { api, mediaUrl } from '../api/client';
+import { RemoteImage } from '../components/RemoteImage';
 import type { Comic, User } from '../api/types';
 
 interface Props {
@@ -52,10 +53,10 @@ export const HomePage: React.FC<Props> = ({ user, onOpenComic, onNavigate }) => 
           onClick={() => onOpenComic(hero.id)}
           className="relative h-72 rounded-[28px] overflow-hidden cursor-pointer shadow-lg border border-white"
         >
-          <img
+          <RemoteImage
             src={mediaUrl(hero.banner_url || hero.cover_url)}
             alt={hero.title}
-            referrerPolicy="no-referrer"
+            minHeightClass="h-full w-full"
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#251F3B]/80 via-[#251F3B]/25 to-transparent flex flex-col justify-between p-7">
@@ -121,13 +122,10 @@ export const HomePage: React.FC<Props> = ({ user, onOpenComic, onNavigate }) => 
               className="clay-card overflow-hidden cursor-pointer flex flex-col"
             >
               <div className="relative h-56 overflow-hidden">
-                <img
+                <RemoteImage
                   src={mediaUrl(c.cover_url)}
                   alt={c.title}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).src = '/assets/hero_magic_languages.png';
-                  }}
+                  minHeightClass="h-full w-full"
                   className="w-full h-full object-cover"
                 />
                 <span className="absolute top-2.5 right-2.5 bg-white/95 text-violet-deep px-2 py-0.5 rounded-full text-[10px] font-black shadow-sm">
