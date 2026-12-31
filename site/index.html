@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KawaiiToon — Cute AI Comic Translator &amp; Reader</title>
+  <meta name="description" content="Download KawaiiToon for Android. Read manga, manhwa, and manhua with your own AI API keys, smart rotation, shared cache, and cute pastel comic style." />
+  <link rel="icon" type="image/png" href="./assets/app_icon_cat.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Subtle comic sky backdrop -->
+  <div class="halftone-bg" aria-hidden="true"></div>
+  <div class="cloud-veil" aria-hidden="true"></div>
+
+  <!-- Top Navigation -->
+  <header class="nav-wrap">
+    <nav class="nav" aria-label="Primary navigation">
+      <a href="#top" class="brand">
+        <img src="./assets/app_icon_cat.png" alt="KawaiiToon cat mascot logo" class="brand-logo" />
+        <span class="brand-name">KawaiiToon</span>
+      </a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#preview">Sneak Peek</a>
+        <a href="#install">How to Install</a>
+        <a href="https://github.com/Rajdeep-Mudiar/WebToon-App" target="_blank" rel="noopener noreferrer" class="nav-pill">
+          GitHub
+        </a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="sticker-row">
+          <span class="sticker sticker-lavender">Manga · Manhwa · Manhua</span>
+          <span class="sticker sticker-mint" id="version-chip">Android App</span>
+        </div>
+
+        <h1 class="hero-title">
+          Read Comics in
+          <span class="title-pop">Your Language</span>
+          with Cute AI Magic
+        </h1>
+
+        <p class="hero-sub">
+          Bring your own Gemini, OpenRouter, or Groq keys — KawaiiToon cleans speech bubbles,
+          translates dialogue with personality, caches translations to save costs, and keeps your
+          reading cozy.
+        </p>
+
+        <div class="cta-group">
+          <a
+            id="download-cta"
+            href="https://github.com/Rajdeep-Mudiar/WebToon-App/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-primary"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 20h14" />
+            </svg>
+            <span id="download-label">Download Android APK</span>
+          </a>
+          <a
+            href="https://github.com/Rajdeep-Mudiar/WebToon-App"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-secondary"
+          >
+            View Source
+          </a>
+        </div>
+
+        <div class="release-meta" id="release-meta">
+          <span id="meta-status">Checking latest release from GitHub…</span>
+        </div>
+
+        <!-- Expandable release notes populated from GitHub API -->
+        <details class="notes-card" id="notes-card" hidden>
+          <summary>What&apos;s new in <span id="notes-version">latest</span></summary>
+          <div class="notes-body" id="notes-body"></div>
+        </details>
+      </div>
+
+      <!-- Manga Framed Hero Illustration -->
+      <div class="hero-art-col">
+        <div class="speech-bubble bubble-jp" aria-hidden="true">こんにちは!</div>
+        <div class="speech-bubble bubble-kr" aria-hidden="true">안녕하세요!</div>
+        <div class="speech-bubble bubble-en" aria-hidden="true">Translated!</div>
+
+        <div class="manga-frame hero-frame">
+          <img
+            src="./assets/hero_magic_languages.png"
+            alt="Kawaii anime character holding a glowing Magic and Languages book surrounded by multilingual speech bubbles"
+          />
+          <div class="panel-caption">CH. 01 · MAGIC &amp; LANGUAGES</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cute Marquee / Divider Strip -->
+    <div class="comic-strip-bar" aria-hidden="true">
+      <span>★ Bring Your Own Keys</span>
+      <span>✦ 15+ Target Languages</span>
+      <span>★ Shared Smart Cache</span>
+      <span>✦ 5 Reader Display Modes</span>
+      <span>★ Offline Local Option</span>
+      <span>✦ In-App One-Tap Updates</span>
+    </div>
+
+    <!-- Comic Panel Features -->
+    <section id="features" class="section">
+      <div class="section-head">
+        <span class="kicker">Why Readers Love It</span>
+        <h2>Packed Like Your Favorite Volume</h2>
+        <p>Built to keep translations accurate, fast, private, and free of platform subscription walls.</p>
+      </div>
+
+      <div class="panel-grid">
+        <article class="feature-panel panel-lavender">
+          <div class="panel-top">
+            <span class="panel-num">01</span>
+            <img src="./assets/mascot_ai_robot.png" alt="Cute blue AI reading robot" class="panel-mascot" />
+          </div>
+          <h3>Your Own AI Keys</h3>
+          <p>
+            Add multiple keys from Google Gemini, OpenRouter, and Groq. Keys stay encrypted on the
+            server, masked in the UI, and never stored on your phone.
+          </p>
+        </article>
+
+        <article class="feature-panel panel-sakura">
+          <div class="panel-top">
+            <span class="panel-num">02</span>
+            <div class="panel-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+            </div>
+          </div>
+          <h3>Smart Rotation &amp; Quotas</h3>
+          <p>
+            Automatically picks your top-priority active key, pauses shared project quota groups
+            respectfully on limits, and falls back smoothly to the next provider.
+          </p>
+        </article>
+
+        <article class="feature-panel panel-sky">
+          <div class="panel-top">
+            <span class="panel-num">03</span>
+            <div class="panel-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+              </svg>
+            </div>
+          </div>
+          <h3>5 Cozy Reader Modes</h3>
+          <p>
+            Flip between Original, Translated, Original + Translation, Bubble List, and interactive
+            Bubble Overlay — tap any bubble to compare dialogue or suggest a fix.
+          </p>
+        </article>
+
+        <article class="feature-panel panel-mint">
+          <div class="panel-top">
+            <span class="panel-num">04</span>
+            <img src="./assets/mascot_mint_cat.png" alt="Cute mint cat reading a comic" class="panel-mascot" />
+          </div>
+          <h3>Shared Cache &amp; Low Cost</h3>
+          <p>
+            Public pages translated once can be reused instantly by other readers, slashing API
+            calls while private uploads stay strictly private.
+          </p>
+        </article>
+
+        <article class="feature-panel panel-butter">
+          <div class="panel-top">
+            <span class="panel-num">05</span>
+            <img src="./assets/icon_book_stack.png" alt="Pastel stacked comic books" class="panel-mascot" />
+          </div>
+          <h3>Glossary &amp; Memory</h3>
+          <p>
+            Lock character names, attacks, and honorifics like <em>-senpai</em> or <em>oppa</em> so
+            every chapter reads consistently like a pro localization.
+          </p>
+        </article>
+
+        <article class="feature-panel panel-blush">
+          <div class="panel-top">
+            <span class="panel-num">06</span>
+            <div class="panel-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v4" />
+                <path d="m16.2 7.8 2.9-2.9" />
+                <path d="M18 12h4" />
+                <path d="m16.2 16.2 2.9 2.9" />
+                <path d="M12 18v4" />
+                <path d="m4.9 19.1 2.9-2.9" />
+                <path d="M2 12h4" />
+                <path d="m4.9 4.9 2.9 2.9" />
+              </svg>
+            </div>
+          </div>
+          <h3>In-App Updates</h3>
+          <p>
+            KawaiiToon quietly checks GitHub Releases on launch, shows what&apos;s new, downloads
+            the latest APK right inside the app, and keeps your settings safe.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Visual Sneak Peek Strip -->
+    <section id="preview" class="section preview-section">
+      <div class="section-head">
+        <span class="kicker">Sneak Peek</span>
+        <h2>Made for Cozy Late-Night Reading</h2>
+      </div>
+
+      <div class="manga-collage">
+        <figure class="manga-frame collage-big">
+          <img src="./assets/hero_reader_phone.png" alt="Mobile comic reader aesthetic showing manga panels and pastel HUD" />
+          <figcaption class="panel-caption">PASTEL READER HUD</figcaption>
+        </figure>
+        <figure class="manga-frame collage-sm">
+          <img src="./assets/cover_cozy_manga.png" alt="Cozy room manga reading illustration" />
+          <figcaption class="panel-caption">BACKGROUND QUEUE</figcaption>
+        </figure>
+        <figure class="manga-frame collage-sm">
+          <img src="./assets/cover_polaroid_pop.png" alt="Polaroid comic speech bubbles collage" />
+          <figcaption class="panel-caption">SMART INPAINTING</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 3-Step Comic Install Guide -->
+    <section id="install" class="section">
+      <div class="section-head">
+        <span class="kicker">Quick Start</span>
+        <h2>Install in 3 Easy Panels</h2>
+      </div>
+
+      <div class="steps-grid">
+        <div class="step-card">
+          <div class="step-badge">1</div>
+          <h3>Download the APK</h3>
+          <p>Tap the <strong>Download Android APK</strong> button above to grab the latest release directly from GitHub.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-badge step-pink">2</div>
+          <h3>Allow &amp; Install</h3>
+          <p>Open the downloaded file. If Android asks, allow installs from your browser or file manager, then tap Install.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-badge step-mint">3</div>
+          <h3>Connect &amp; Read</h3>
+          <p>Point the app to your backend server, sign in, add your Gemini / OpenRouter / Groq key, and start reading!</p>
+        </div>
+      </div>
+
+      <!-- Final Download Callout -->
+      <div class="final-banner">
+        <img src="./assets/avatar_lavender_girl.png" alt="Cute lavender hair girl reading a pink comic" class="final-avatar" />
+        <div class="final-copy">
+          <h3>Ready to dive into your next story?</h3>
+          <p>Free, open-source, and powered by the AI keys you already own.</p>
+        </div>
+        <a
+          id="download-cta-bottom"
+          href="https://github.com/Rajdeep-Mudiar/WebToon-App/releases"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-primary"
+        >
+          Get KawaiiToon APK
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <img src="./assets/app_icon_cat.png" alt="" class="footer-icon" />
+        <span>KawaiiToon · Android 7.0+ (API 24+)</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Rajdeep-Mudiar/WebToon-App/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Rajdeep-Mudiar/WebToon-App" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a href="https://github.com/Rajdeep-Mudiar/WebToon-App/issues" target="_blank" rel="noopener noreferrer">Report Bug</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
