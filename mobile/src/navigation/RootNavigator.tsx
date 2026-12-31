@@ -1,24 +1,39 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
 
 import { useAuth } from '../context/AuthContext';
-import { AISettingsScreen } from '../screens/AISettingsScreen';
 import { AIStudioScreen } from '../screens/AIStudioScreen';
 import { AuthScreen } from '../screens/AuthScreen';
 import { ComicDetailScreen } from '../screens/ComicDetailScreen';
 import { ExploreScreen } from '../screens/ExploreScreen';
 import { GlossaryScreen } from '../screens/GlossaryScreen';
 import { HomeScreen } from '../screens/HomeScreen';
-import { LocalModelsScreen } from '../screens/LocalModelsScreen';
 import { ProfileScreen } from '../screens/ProfileScreen';
 import { ReaderScreen } from '../screens/ReaderScreen';
 import { colors, shadows } from '../theme/tokens';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
+
+function RedirectToSettingsSection(section: 'ai-keys' | 'local-models') {
+  const Redirect: React.FC<{ navigation: any }> = ({ navigation }) => {
+    useEffect(() => {
+      navigation.replace('MainTabs', { screen: 'Profile', params: { section } });
+    }, [navigation]);
+    return (
+      <View style={styles.loader}>
+        <ActivityIndicator size="small" color={colors.primary} />
+      </View>
+    );
+  };
+  return Redirect;
+}
+
+const RedirectToAIKeys = RedirectToSettingsSection('ai-keys');
+const RedirectToLocalModels = RedirectToSettingsSection('local-models');
 
 function MainTabs() {
   return (
@@ -34,7 +49,7 @@ function MainTabs() {
           if (route.name === 'Home') iconName = focused ? 'home' : 'home-outline';
           else if (route.name === 'Explore') iconName = focused ? 'book' : 'book-outline';
           else if (route.name === 'AIStudio') iconName = focused ? 'sparkles' : 'sparkles-outline';
-          else if (route.name === 'Profile') iconName = focused ? 'person-circle' : 'person-circle-outline';
+          else if (route.name === 'Profile') iconName = focused ? 'settings' : 'settings-outline';
           return <Ionicons name={iconName} size={23} color={color} />;
         },
       })}
@@ -46,7 +61,11 @@ function MainTabs() {
         component={AIStudioScreen}
         options={{ tabBarLabel: 'AI Studio' }}
       />
-      <Tab.Screen name="Profile" component={ProfileScreen} />
+      <Tab.Screen
+        name="Profile"
+        component={ProfileScreen}
+        options={{ tabBarLabel: 'Settings' }}
+      />
     </Tab.Navigator>
   );
 }
@@ -71,9 +90,9 @@ export const RootNavigator: React.FC = () => {
           <Stack.Screen name="MainTabs" component={MainTabs} />
           <Stack.Screen name="ComicDetail" component={ComicDetailScreen} />
           <Stack.Screen name="Reader" component={ReaderScreen} />
-          <Stack.Screen name="AISettings" component={AISettingsScreen} />
+          <Stack.Screen name="AISettings" component={RedirectToAIKeys} />
           <Stack.Screen name="Glossary" component={GlossaryScreen} />
-          <Stack.Screen name="LocalModels" component={LocalModelsScreen} />
+          <Stack.Screen name="LocalModels" component={RedirectToLocalModels} />
         </>
       )}
     </Stack.Navigator>

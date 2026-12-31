@@ -1,34 +1,47 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Image,
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 
 import { api } from '../api/client';
-import type { DashboardData } from '../api/types';
+import type { DashboardData, PromptEnhanceResult } from '../api/types';
 import {
   CardSurface,
+  PillChip,
   PrimaryButton,
   ProviderBadge,
   SkeletonCard,
   StatusBadge,
 } from '../components/ui';
+import { useToast } from '../context/ToastContext';
 import { LocalImages } from '../theme/assets';
 import { colors, radius, shadows, spacing } from '../theme/tokens';
 
 export const AIStudioScreen: React.FC = () => {
   const navigation = useNavigation<any>();
+  const { showToast } = useToast();
+  const [section, setSection] = useState<'usage' | 'workbench'>('usage');
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Workbench state
+  const [prompt, setPrompt] = useState('Pastel library courtyard at sunset, young comic artist holding glowing sketchbook, soft cel shading');
+  const [negativePrompt, setNegativePrompt] = useState('blurry, distorted anatomy, extra fingers, watermark');
+  const [mangaColor, setMangaColor] = useState(true);
+  const [enhancing, setEnhancing] = useState(false);
+  const [enhanced, setEnhanced] = useState<PromptEnhanceResult | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -40,11 +53,43 @@ export const AIStudioScreen: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
 
-  const maxBar = Math.max(1, ...(data?.daily_trend.map((d) => d.pages + d.cache_hits) || [1]));
+  const runEnhance = async () => {
+    setEnhancing(true);
+    setEnhanced(null);
+    try {
+      const res = await api.enhancePrompt({
+        prompt,
+        negative_prompt: negativePrompt,
+        style_preset: 'KawaiiAnime v2.0 (SDXL)',
+        manga_color: mangaColor,
+      });
+      setEnhanced(res);
+      showToast(
+        res.ok ? `Enhanced via ${res.provider}!` : res.error_message || 'Could not enhance prompt.',
+        res.ok ? 'success' : 'error'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Enhancer failed.', 'error');
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
+  const trendRows = data?.daily_trend || [];
+  const totalChartActivity = trendRows.reduce(
+    (sum, d) => sum + d.pages + d.cache_hits + (d.failed || 0),
+    0
+  );
+  const maxBar = Math.max(
+    1,
+    ...trendRows.map((d) => d.pages + d.cache_hits + (d.failed || 0))
+  );
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -74,20 +119,84 @@ export const AIStudioScreen: React.FC = () => {
                 label="Manage API Keys"
                 icon="key"
                 compact
-                onPress={() => navigation.navigate('AISettings')}
+                onPress={() => navigation.navigate('Profile', { section: 'ai-keys' })}
               />
               <PrimaryButton
                 label="Local Models"
                 icon="hardware-chip"
                 variant="soft"
                 compact
-                onPress={() => navigation.navigate('LocalModels')}
+                onPress={() => navigation.navigate('Profile', { section: 'local-models' })}
               />
             </View>
           </View>
         </View>
 
-        {loading || !data ? (
+        <View style={{ flexDirection: 'row', gap: 8, marginBottom: spacing.lg }}>
+          <PillChip label="Usage & Health" active={section === 'usage'} onPress={() => setSection('usage')} />
+          <PillChip label="Creative Workbench" active={section === 'workbench'} onPress={() => setSection('workbench')} />
+        </View>
+
+        {section === 'workbench' ? (
+          <CardSurface style={{ marginBottom: spacing.lg }}>
+            <Text style={styles.sectionHeading}>Prompt Enhancer &amp; Panel Studio</Text>
+            <Text style={[styles.muted, { marginBottom: 10 }]}>
+              Prompt Enhancer works live with your AI &amp; Keys. Local SDXL artwork generation, ControlNet, upscaling, and inpainting require connecting an optional SDXL Image Server on desktop.
+            </Text>
+            <Text style={styles.labelMini}>Scene Idea</Text>
+            <TextInput
+              value={prompt}
+              onChangeText={setPrompt}
+              multiline
+              style={[styles.studioInput, { minHeight: 74 }]}
+              placeholder="Describe your comic panel..."
+              placeholderTextColor={colors.inkSubtle}
+            />
+            <Text style={styles.labelMini}>Negative Prompt</Text>
+            <TextInput
+              value={negativePrompt}
+              onChangeText={setNegativePrompt}
+              multiline
+              style={[styles.studioInput, { minHeight: 48 }]}
+              placeholderTextColor={colors.inkSubtle}
+            />
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginVertical: 10 }}>
+              <Text style={styles.keyTitle}>Style Preset: Manga Color</Text>
+              <Switch
+                value={mangaColor}
+                onValueChange={setMangaColor}
+                trackColor={{ true: colors.primaryMuted, false: colors.border }}
+                thumbColor={mangaColor ? colors.primary : colors.white}
+              />
+            </View>
+            <PrimaryButton
+              label="Enhance Prompt with AI"
+              icon="sparkles"
+              loading={enhancing}
+              onPress={runEnhance}
+            />
+            {enhanced?.ok ? (
+              <View style={styles.enhancedBox}>
+                <Text style={styles.enhancedTitle}>Enhanced via {enhanced.provider} ({enhanced.model})</Text>
+                <Text style={styles.enhancedText}>{enhanced.enhanced_prompt}</Text>
+                {enhanced.composition_note ? (
+                  <Text style={styles.provMeta}>Composition: {enhanced.composition_note}</Text>
+                ) : null}
+                <PrimaryButton
+                  label="Apply Enhanced Prompt"
+                  variant="soft"
+                  compact
+                  onPress={() => {
+                    setPrompt(enhanced.enhanced_prompt);
+                    setNegativePrompt(enhanced.negative_prompt);
+                    showToast('Applied enhanced prompt!', 'success');
+                  }}
+                  style={{ marginTop: 10 }}
+                />
+              </View>
+            ) : null}
+          </CardSurface>
+        ) : loading || !data ? (
           <View style={{ gap: 12 }}>
             <SkeletonCard height={96} />
             <SkeletonCard height={140} />
@@ -130,27 +239,39 @@ export const AIStudioScreen: React.FC = () => {
               </Text>
             </View>
 
-            {/* Activity Bar Chart */}
+            {/* Activity Bar Chart (7 Days) */}
             <CardSurface style={{ marginBottom: spacing.lg }}>
-              <Text style={styles.sectionHeading}>Recent Translation Activity</Text>
-              {data.daily_trend.length === 0 ? (
+              <Text style={styles.sectionHeading}>Recent Activity (7 Days)</Text>
+              {totalChartActivity === 0 ? (
                 <Text style={styles.muted}>
-                  Translate your first comic page to populate activity charts!
+                  No activity in the last 7 days. Translate a comic page to populate usage charts!
                 </Text>
               ) : (
-                <View style={styles.chartRow}>
-                  {data.daily_trend.map((d) => {
-                    const total = d.pages + d.cache_hits;
-                    const barH = Math.max(8, Math.round((total / maxBar) * 90));
-                    return (
-                      <View key={d.day} style={styles.barCol}>
-                        <Text style={styles.barVal}>{total}</Text>
-                        <View style={[styles.bar, { height: barH }]} />
-                        <Text style={styles.barDay}>{d.day}</Text>
-                      </View>
-                    );
-                  })}
-                </View>
+                <>
+                  <View style={{ flexDirection: 'row', gap: 12, marginBottom: 8 }}>
+                    <Text style={styles.legendText}>● Pages</Text>
+                    <Text style={[styles.legendText, { color: colors.mintDeep }]}>● Cache</Text>
+                    <Text style={[styles.legendText, { color: colors.danger }]}>● Failed</Text>
+                  </View>
+                  <View style={styles.chartRow}>
+                    {trendRows.map((d) => {
+                      const failed = d.failed || 0;
+                      const total = d.pages + d.cache_hits + failed;
+                      const barH = total > 0 ? Math.max(6, Math.round((total / maxBar) * 86)) : 2;
+                      return (
+                        <View key={d.day} style={styles.barCol}>
+                          {total > 0 ? <Text style={styles.barVal}>{total}</Text> : <Text style={styles.barVal}> </Text>}
+                          <View style={[styles.barStack, { height: barH }]}>
+                            {failed > 0 ? <View style={{ flex: failed, backgroundColor: colors.danger, width: '100%' }} /> : null}
+                            {d.cache_hits > 0 ? <View style={{ flex: d.cache_hits, backgroundColor: colors.mintDeep, width: '100%' }} /> : null}
+                            {d.pages > 0 ? <View style={{ flex: d.pages, backgroundColor: colors.primary, width: '100%' }} /> : null}
+                          </View>
+                          <Text style={styles.barDay}>{d.day}</Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </>
               )}
             </CardSurface>
 
@@ -159,15 +280,25 @@ export const AIStudioScreen: React.FC = () => {
             {data.providers.map((p) => (
               <CardSurface key={p.provider} style={{ marginBottom: 10 }}>
                 <View style={styles.rowBetween}>
-                  <ProviderBadge provider={p.provider} />
-                  <Text style={styles.provReq}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <ProviderBadge provider={p.provider} />
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: colors.ink }}>{p.display_name}</Text>
+                  </View>
+                  <Text
+                    style={[
+                      styles.provReq,
+                      p.requests > 0 && p.successful === 0 && { color: colors.danger },
+                    ]}
+                  >
                     {p.successful}/{p.requests} ok
                   </Text>
                 </View>
                 <Text style={styles.provMeta}>
-                  {p.translated_pages} pages · {(p.input_tokens + p.output_tokens).toLocaleString()} tokens
+                  {p.translated_pages} pages · {(p.input_tokens + p.output_tokens).toLocaleString()} tokens · {p.quota_note}
                 </Text>
-                <Text style={styles.provQuota}>{p.quota_note}</Text>
+                {p.last_error && p.failed > 0 ? (
+                  <Text style={styles.errBox}>Last error: {p.last_error}</Text>
+                ) : null}
               </CardSurface>
             ))}
 
@@ -176,7 +307,7 @@ export const AIStudioScreen: React.FC = () => {
               <>
                 <View style={[styles.rowBetween, { marginTop: spacing.md, marginBottom: 8 }]}>
                   <Text style={styles.sectionHeading}>API Key Health</Text>
-                  <TouchableOpacity onPress={() => navigation.navigate('AISettings')}>
+                  <TouchableOpacity onPress={() => navigation.navigate('Profile', { section: 'ai-keys' })}>
                     <Text style={styles.editLink}>Edit →</Text>
                   </TouchableOpacity>
                 </View>
@@ -187,10 +318,10 @@ export const AIStudioScreen: React.FC = () => {
                       <StatusBadge status={k.status} />
                     </View>
                     <Text style={styles.provMeta}>
-                      {k.masked_key} · {k.requests_made} req
+                      {k.masked_key} · {k.requests_made} req ({k.successful_requests} ok / {k.failed_requests} err)
                       {k.cooldown_active ? ' · Cooling down' : ''}
                     </Text>
-                    <Text style={styles.provQuota}>{k.quota_note}</Text>
+                    {k.last_error ? <Text style={styles.errBox}>{k.last_error}</Text> : null}
                   </CardSurface>
                 ))}
               </>
@@ -253,6 +384,18 @@ const styles = StyleSheet.create({
   barCol: { alignItems: 'center', flex: 1 },
   barVal: { fontSize: 10.5, fontWeight: '800', color: colors.primaryDeep, marginBottom: 4 },
   bar: { width: 22, backgroundColor: colors.primary, borderRadius: 8 },
+  barStack: { width: 22, borderRadius: 8, overflow: 'hidden', backgroundColor: colors.surfaceMuted },
+  legendText: { fontSize: 10.5, fontWeight: '800', color: colors.primary },
+  errBox: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.danger,
+    backgroundColor: colors.dangerSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    marginTop: 6,
+  },
   barDay: { fontSize: 10, color: colors.inkMuted, marginTop: 6, fontWeight: '600' },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   provReq: { fontSize: 12, fontWeight: '800', color: colors.inkSecondary },
@@ -260,4 +403,22 @@ const styles = StyleSheet.create({
   provQuota: { fontSize: 11, color: colors.inkSubtle, marginTop: 3 },
   keyTitle: { fontSize: 14.5, fontWeight: '800', color: colors.ink },
   editLink: { fontSize: 13, fontWeight: '800', color: colors.primary },
+  labelMini: { fontSize: 11.5, fontWeight: '800', color: colors.inkSecondary, marginTop: 8, marginBottom: 4 },
+  studioInput: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: radius.md,
+    padding: 11,
+    fontSize: 13,
+    color: colors.ink,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  enhancedBox: {
+    marginTop: 14,
+    backgroundColor: colors.primarySoft,
+    borderRadius: radius.md,
+    padding: 12,
+  },
+  enhancedTitle: { fontSize: 11.5, fontWeight: '900', color: colors.primaryDeep, marginBottom: 4 },
+  enhancedText: { fontSize: 12.5, fontWeight: '600', color: colors.ink, lineHeight: 18 },
 });

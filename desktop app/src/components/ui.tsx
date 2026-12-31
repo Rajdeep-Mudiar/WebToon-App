@@ -5,11 +5,11 @@ import { AnimatePresence, motion } from 'framer-motion';
 export const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
   const s = (status || 'unknown').toLowerCase();
   let cls = 'bg-canvas-alt text-ink-muted';
-  if (['active', 'ongoing', 'completed', 'installed', 'available'].includes(s)) {
+  if (['active', 'ongoing', 'completed', 'installed', 'available', 'connected', 'detected'].includes(s)) {
     cls = 'bg-mint-soft text-mint-deep';
-  } else if (['rate_limited', 'paused', 'queued', 'running', 'downloading'].includes(s)) {
+  } else if (['rate_limited', 'degraded', 'paused', 'queued', 'running', 'downloading'].includes(s)) {
     cls = 'bg-butter-soft text-butter-deep';
-  } else if (['invalid', 'forbidden', 'daily_exhausted', 'failed', 'error'].includes(s)) {
+  } else if (['invalid', 'forbidden', 'daily_exhausted', 'failed', 'error', 'offline'].includes(s)) {
     cls = 'bg-peach-soft text-peach-deep';
   }
   const label = status.replace(/_/g, ' ');

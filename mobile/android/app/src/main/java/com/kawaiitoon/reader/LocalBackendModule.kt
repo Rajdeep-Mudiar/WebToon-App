@@ -483,7 +483,12 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                     if (k.optString("id") == keyId && k.optString("user_id") == userId) {
                         if (!keyName.isNullOrBlank()) k.put("key_name", keyName.trim())
                         if (preferredModel != null) {
-                            if (preferredModel.isBlank()) k.remove("preferred_model") else k.put("preferred_model", preferredModel)
+                            val trimmed = preferredModel.trim()
+                            if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true)) {
+                                k.remove("preferred_model")
+                            } else {
+                                k.put("preferred_model", trimmed)
+                            }
                         }
                         if (projectGroupLabel != null) {
                             if (projectGroupLabel.isBlank()) k.remove("project_group_label") else k.put("project_group_label", projectGroupLabel.trim())
@@ -1191,6 +1196,30 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                 val glossary = p.optJSONArray("glossary") ?: JSONArray()
                 val glossaryVer = p.optInt("glossary_version", 1)
                 val forceRefresh = p.optBoolean("force_refresh", false)
+                val requestedMode = p.optString("mode", "").trim().lowercase(Locale.US)
+                val prefSnap = synchronized(lock) {
+                    val s = loadStore()
+                    val prefsMap = s.optJSONObject("prefs") ?: JSONObject()
+                    prefsMap.optJSONObject(userId) ?: defaultPrefs()
+                }
+                val effectiveMode = if (requestedMode.isNotEmpty()) requestedMode else prefSnap.optString("translation_mode", "auto").lowercase(Locale.US)
+
+                if (effectiveMode == "local") {
+                    return@Thread promise.resolve(JSONObject().apply {
+                        put("success", false)
+                        put("page_id", pageId)
+                        put("comic_id", comicId)
+                        put("chapter_id", chapterId)
+                        put("source_language", srcLang)
+                        put("target_language", tgtLang)
+                        put("cache_hit", false)
+                        put("cache_scope", "private")
+                        put("bubbles", JSONArray())
+                        put("original_image_url", imageUrl)
+                        put("error_message", "Free Local mode needs offline OCR and translation packs running on a connected Custom Server. Switch to Automatic / My API Keys mode, or check Local Models for setup details.")
+                    }.toString())
+                }
+
                 val isVision = bubbles.length() == 0 && isAllowedMangaDexImageUrl(imageUrl)
                 val cacheKey = if (isVision) "$pageId|$srcLang|$tgtLang|$glossaryVer|vision-v1"
                 else "$pageId|$srcLang|$tgtLang|$glossaryVer"
@@ -1257,7 +1286,12 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                     Triple(list, respect, rotate)
                 }
 
-                if (candidates.isEmpty()) {
+                val candidatesList = candidates
+                val allowLocalFallback = prefSnap.optBoolean("allow_local_fallback", true)
+                if (candidatesList.isEmpty()) {
+                    val localNote = if (effectiveMode == "auto" && allowLocalFallback) {
+                        " Local offline fallback is unavailable in Built-in mode because no Custom Server with offline packs is connected."
+                    } else ""
                     return@Thread promise.resolve(JSONObject().apply {
                         put("success", false)
                         put("page_id", pageId)
@@ -1269,7 +1303,7 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                         put("cache_scope", "private")
                         put("bubbles", JSONArray())
                         put("original_image_url", imageUrl)
-                        put("error_message", "Add a Google Gemini, OpenRouter, or Groq API key in Settings → AI & Translation to translate comic pages.")
+                        put("error_message", "No eligible API key is enabled right now. Add or enable a Google Gemini, OpenRouter, or Groq key in Settings → AI & Translation.$localNote")
                     }.toString())
                 }
 
@@ -1423,6 +1457,122 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun enhancePrompt(payloadJson: String, promise: Promise) {
+        Thread {
+            try {
+                val p = JSONObject(payloadJson)
+                val userId = p.getString("user_id")
+                val scene = p.optString("prompt").trim()
+                val neg = p.optString("negative_prompt").trim()
+                val stylePreset = p.optString("style_preset", "KawaiiAnime v2.0 (SDXL)")
+                val mangaColor = p.optBoolean("manga_color", true)
+                if (scene.isEmpty()) {
+                    return@Thread promise.resolve(JSONObject().put("ok", false).put("enhanced_prompt", "").put("negative_prompt", neg).put("style_tags", JSONArray()).put("composition_note", "").put("error_message", "Enter a rough comic scene idea first.").toString())
+                }
+                data class Cand(val id: String, val provider: String, val model: String, val rawKey: String, val fp: String)
+                val (cands, rotate, respect) = synchronized(lock) {
+                    val s = loadStore()
+                    val pref = (s.optJSONObject("prefs") ?: JSONObject()).optJSONObject(userId) ?: defaultPrefs()
+                    val order = mutableListOf(pref.optString("preferred_provider", "gemini"))
+                    val po = pref.optJSONArray("provider_order") ?: JSONArray(listOf("gemini", "openrouter", "groq"))
+                    for (i in 0 until po.length()) { val v = po.getString(i); if (!order.contains(v)) order.add(v) }
+                    val allKeys = s.optJSONArray("keys") ?: JSONArray()
+                    val list = mutableListOf<Cand>()
+                    for (pv in order) {
+                        val match = mutableListOf<JSONObject>()
+                        for (i in 0 until allKeys.length()) {
+                            val k = allKeys.getJSONObject(i)
+                            if (k.optString("user_id") == userId && k.optString("provider") == pv && k.optBoolean("is_enabled", true)) match.add(k)
+                        }
+                        match.sortBy { it.optInt("priority", 1) }
+                        for (k in match) {
+                            val st = k.optString("status", "active")
+                            if (st == "invalid" || st == "forbidden") continue
+                            val fp = groupFp(userId, pv, k.optString("project_group_label"), k.getString("id"))
+                            if (pref.optBoolean("respect_quota_groups", true) && isCooldownActive(s, fp, k.optLong("cooldown_until_ms", 0L))) continue
+                            try { list.add(Cand(k.getString("id"), pv, k.optString("preferred_model", "auto"), decrypt(k.getString("encrypted_key")), fp)) } catch (_: Exception) {}
+                        }
+                    }
+                    Triple(list, pref.optBoolean("rotation_enabled", true), pref.optBoolean("respect_quota_groups", true))
+                }
+                if (cands.isEmpty()) {
+                    return@Thread promise.resolve(JSONObject().put("ok", false).put("enhanced_prompt", "").put("negative_prompt", neg).put("style_tags", JSONArray()).put("composition_note", "").put("error_message", "Add a Google Gemini, OpenRouter, or Groq key in AI & Translation to use Prompt Enhancer.").toString())
+                }
+                val sys = "You are an expert anime/webtoon illustration prompt engineer. Rewrite the user's rough scene idea into a rich prompt optimized for '$stylePreset'${if (mangaColor) " in crisp manga color style" else ""}. Return ONLY valid JSON: {\"enhanced_prompt\":\"...\",\"negative_prompt\":\"...\",\"style_tags\":[\"...\"],\"composition_note\":\"...\"}"
+                val userMsg = "Scene idea: $scene\nCurrent negative prompt: $neg"
+                val exhausted = mutableSetOf<String>()
+                var lastErr = "Could not enhance prompt right now."
+                for (c in cands) {
+                    if (respect && exhausted.contains(c.fp)) continue
+                    val tryModels = when (c.provider) {
+                        "gemini" -> { val m = mutableListOf<String>(); if (c.model.isNotBlank() && c.model != "auto" && c.model != "gemini-2.0-flash") m.add(c.model); discoverGeminiFlashModels(c.rawKey).forEach { if (!m.contains(it)) m.add(it) }; m.take(2) }
+                        "openrouter" -> listOfNotNull(c.model.takeIf { it.isNotBlank() && it != "auto" }, "openrouter/free").take(2)
+                        else -> { val m = mutableListOf<String>(); if (c.model.isNotBlank() && c.model != "auto") m.add(c.model); discoverGroqModels(c.rawKey, false).forEach { if (!m.contains(it)) m.add(it) }; m.take(2) }
+                    }
+                    for (um in tryModels) {
+                        var conn: HttpURLConnection? = null
+                        try {
+                            val urlStr = when (c.provider) {
+                                "gemini" -> "https://generativelanguage.googleapis.com/v1beta/models/$um:generateContent"
+                                "openrouter" -> "https://openrouter.ai/api/v1/chat/completions"
+                                else -> "https://api.groq.com/openai/v1/chat/completions"
+                            }
+                            val body = if (c.provider == "gemini") JSONObject().apply {
+                                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                                put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userMsg)))))
+                                put("generationConfig", JSONObject().put("temperature", 0.6).put("responseMimeType", "application/json"))
+                            } else JSONObject().apply {
+                                put("model", um)
+                                put("temperature", 0.6)
+                                put("response_format", JSONObject().put("type", "json_object"))
+                                put("messages", JSONArray().apply { put(JSONObject().put("role", "system").put("content", sys)); put(JSONObject().put("role", "user").put("content", userMsg)) })
+                            }
+                            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"; doOutput = true; connectTimeout = 15000; readTimeout = 30000
+                                setRequestProperty("Content-Type", "application/json")
+                                if (c.provider == "gemini") setRequestProperty("x-goog-api-key", c.rawKey) else setRequestProperty("Authorization", "Bearer ${c.rawKey}")
+                            }
+                            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+                            val code = conn.responseCode
+                            val st = if (code in 200..299) conn.inputStream else conn.errorStream
+                            val txt = if (st != null) BufferedReader(InputStreamReader(st, Charsets.UTF_8)).readText() else ""
+                            if (code !in 200..299) {
+                                lastErr = friendlyProviderStatus(c.provider, code, txt)
+                                if (code == 429) exhausted.add(c.fp)
+                                if (code == 404) continue else break
+                            }
+                            val data = JSONObject(txt)
+                            val rawOut = if (c.provider == "gemini") data.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).optString("text")
+                            else data.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                            val parsed = JSONObject(extractJsonObject(rawOut))
+                            val enh = parsed.optString("enhanced_prompt").trim()
+                            if (enh.isNotEmpty()) {
+                                return@Thread promise.resolve(JSONObject().apply {
+                                    put("ok", true)
+                                    put("enhanced_prompt", enh)
+                                    put("negative_prompt", parsed.optString("negative_prompt", neg))
+                                    put("style_tags", parsed.optJSONArray("style_tags") ?: JSONArray())
+                                    put("composition_note", parsed.optString("composition_note", ""))
+                                    put("provider", c.provider)
+                                    put("model", um)
+                                }.toString())
+                            }
+                        } catch (ex: Exception) {
+                            lastErr = ex.message ?: lastErr
+                        } finally {
+                            conn?.disconnect()
+                        }
+                    }
+                    if (!rotate) break
+                }
+                promise.resolve(JSONObject().put("ok", false).put("enhanced_prompt", "").put("negative_prompt", neg).put("style_tags", JSONArray()).put("composition_note", "").put("error_message", lastErr).toString())
+            } catch (ex: Exception) {
+                promise.reject("ERROR", ex.message ?: "Enhancer failed.")
+            }
+        }.start()
+    }
+
+    @ReactMethod
     fun onlineFetchJson(urlStr: String, promise: Promise) {
         Thread {
             if (!urlStr.startsWith("https://api.mangadex.org/") && !urlStr.startsWith("https://kitsu.io/api/")) {
@@ -1462,8 +1612,9 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
             var failReq = 0
             var cacheHits = 0
             var pages = 0
+            var localPages = 0
             var tokens = 0
-            val dayMap = mutableMapOf<String, IntArray>()
+            val dayMap = mutableMapOf<String, IntArray>() // pages, cache_hits, failed, tokens
             val provCounts = mutableMapOf<String, IntArray>() // req, ok, fail, pages, tokens
 
             for (i in 0 until usage.length()) {
@@ -1474,17 +1625,19 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                 val ok = r.optBoolean("success")
                 val p = r.optInt("pages")
                 val t = r.optInt("tokens")
+                val pv = r.optString("provider", "gemini")
                 if (isHit) cacheHits++
                 if (ok && !isHit) okReq++
                 if (!ok) failReq++
                 pages += p
+                if (pv == "local" && ok) localPages += p
                 tokens += t
                 val day = r.optString("day", todayLabel())
-                val dm = dayMap.getOrPut(day) { IntArray(3) }
+                val dm = dayMap.getOrPut(day) { IntArray(4) }
                 dm[0] += p
                 if (isHit) dm[1]++
-                dm[2] += t
-                val pv = r.optString("provider", "gemini")
+                if (!ok) dm[2]++
+                dm[3] += t
                 val pm = provCounts.getOrPut(pv) { IntArray(5) }
                 pm[0]++
                 if (ok) pm[1]++ else pm[2]++
@@ -1494,45 +1647,79 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
 
             val hitRate = if (totalReq > 0) Math.round((cacheHits.toDouble() / totalReq) * 1000.0) / 10.0 else 0.0
             val trend = JSONArray()
-            dayMap.toSortedMap().forEach { (d, v) ->
-                trend.put(JSONObject().put("day", d).put("pages", v[0]).put("cache_hits", v[1]).put("tokens", v[2]))
+            val sdf = SimpleDateFormat("MM/dd", Locale.US)
+            val nowMs = System.currentTimeMillis()
+            for (offset in 6 downTo 0) {
+                val day = sdf.format(Date(nowMs - offset * 86_400_000L))
+                val v = dayMap[day] ?: IntArray(4)
+                trend.put(JSONObject().put("day", day).put("pages", v[0]).put("cache_hits", v[1]).put("failed", v[2]).put("tokens", v[3]))
             }
+            val allKeys = s.optJSONArray("keys") ?: JSONArray()
             val provArr = JSONArray()
             listOf("gemini", "openrouter", "groq", "local").forEach { pv ->
                 val v = provCounts[pv] ?: IntArray(5)
+                val displayName = when (pv) {
+                    "gemini" -> "Google Gemini"
+                    "openrouter" -> "OpenRouter"
+                    "groq" -> "Groq"
+                    else -> "Local Offline"
+                }
+                var provLastErr: String? = null
+                for (i in 0 until allKeys.length()) {
+                    val k = allKeys.getJSONObject(i)
+                    if (k.optString("user_id") == userId && k.optString("provider") == pv) {
+                        val le = k.optString("last_error", "").trim()
+                        if (le.isNotEmpty()) { provLastErr = le; break }
+                    }
+                }
                 provArr.put(JSONObject().apply {
                     put("provider", pv)
-                    put("display_name", if (pv == "local") "Local Offline Engine" else pv.replaceFirstChar { it.uppercase() })
+                    put("display_name", displayName)
                     put("requests", v[0])
                     put("successful", v[1])
                     put("failed", v[2])
                     put("input_tokens", v[4])
                     put("output_tokens", 0)
                     put("translated_pages", v[3])
+                    if (provLastErr != null) put("last_error", provLastErr)
                     put("quota_source", "local_observed")
-                    put("quota_note", "Quota information unavailable — showing locally observed usage.")
+                    put("quota_note", if (pv == "local") "No cloud quota used" else "Observed locally")
                 })
             }
-            val allKeys = s.optJSONArray("keys") ?: JSONArray()
             val keyStats = JSONArray()
             for (i in 0 until allKeys.length()) {
                 val k = allKeys.getJSONObject(i)
                 if (k.optString("user_id") != userId) continue
                 val fp = groupFp(userId, k.optString("provider"), k.optString("project_group_label"), k.getString("id"))
+                val reqCnt = k.optInt("requests_count")
+                val okCnt = k.optInt("success_count")
+                val failCnt = k.optInt("failure_count")
+                val rawStatus = k.optString("status", "active")
+                val lastErr = k.optString("last_error", "").trim()
+                val healthStatus = when {
+                    !k.optBoolean("is_enabled", true) -> "disabled"
+                    rawStatus in listOf("invalid", "forbidden", "rate_limited") -> rawStatus
+                    reqCnt > 0 && okCnt == 0 && failCnt > 0 -> "error"
+                    failCnt > 0 && lastErr.isNotEmpty() -> "degraded"
+                    else -> "active"
+                }
+                val cdActive = isCooldownActive(s, fp, k.optLong("cooldown_until_ms", 0L))
                 keyStats.put(JSONObject().apply {
                     put("id", k.getString("id"))
                     put("provider", k.optString("provider"))
                     put("key_name", k.optString("key_name"))
                     put("masked_key", k.optString("masked_key"))
-                    put("status", k.optString("status"))
+                    put("status", healthStatus)
                     put("priority", k.optInt("priority", 1))
-                    put("requests_made", k.optInt("requests_count"))
-                    put("successful_requests", k.optInt("success_count"))
-                    put("failed_requests", k.optInt("failure_count"))
-                    put("cooldown_active", isCooldownActive(s, fp, k.optLong("cooldown_until_ms", 0L)))
+                    put("requests_made", reqCnt)
+                    put("successful_requests", okCnt)
+                    put("failed_requests", failCnt)
+                    if (k.has("last_used_at") && !k.isNull("last_used_at")) put("last_used_at", k.optString("last_used_at"))
+                    if (lastErr.isNotEmpty()) put("last_error", lastErr)
+                    put("cooldown_active", cdActive)
                     put("quota_group_status", if (isCooldownActive(s, fp, 0L)) "rate_limited" else "available")
                     put("quota_source", "local_observed")
-                    put("quota_note", "Locally observed usage.")
+                    put("quota_note", if (cdActive) "Cooling down" else "Observed locally")
                 })
             }
 
@@ -1548,7 +1735,7 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
                     put("estimated_input_tokens", tokens)
                     put("estimated_output_tokens", 0)
                     put("estimated_total_tokens", tokens)
-                    put("local_translations_completed", 0)
+                    put("local_translations_completed", localPages)
                     put("shared_cache_entries", s.optJSONObject("cache")?.length() ?: 0)
                 })
                 put("quota_transparency", JSONObject().apply {

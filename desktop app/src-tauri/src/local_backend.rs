@@ -571,7 +571,12 @@ pub fn local_update_key(
             rec.key_name = n.trim().to_string();
         }
         if let Some(pm) = preferred_model {
-            rec.preferred_model = if pm.trim().is_empty() { None } else { Some(pm) };
+            let trimmed = pm.trim();
+            rec.preferred_model = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
         }
         if let Some(pg) = project_group_label {
             rec.project_group_label = if pg.trim().is_empty() { None } else { Some(pg) };
@@ -1481,7 +1486,42 @@ pub async fn local_translate_page(
     glossary: Vec<Value>,
     glossary_version: i32,
     force_refresh: bool,
+    mode: Option<String>,
 ) -> Result<Value, String> {
+    let pref_snapshot = {
+        let store = state.data.lock().map_err(|_| "State locked.")?;
+        store.prefs.get(&user_id).cloned().unwrap_or_default()
+    };
+    let effective_mode = mode
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(&pref_snapshot.translation_mode)
+        .to_lowercase();
+
+    // Honest Free Local mode boundary check (no fake offline translation!)
+    if effective_mode == "local" {
+        let probe = probe_local_env();
+        let ocr_ok = probe["ocr_ready"].as_bool().unwrap_or(false);
+        let tr_ok = probe["translation_ready"].as_bool().unwrap_or(false);
+        return Ok(json!({
+            "success": false,
+            "page_id": page_id,
+            "comic_id": comic_id,
+            "chapter_id": chapter_id,
+            "source_language": source_language,
+            "target_language": target_language,
+            "cache_hit": false,
+            "cache_scope": "private",
+            "bubbles": [],
+            "original_image_url": image_url,
+            "error_message": if ocr_ok && tr_ok {
+                "Local packages were detected on your computer, but running them requires Custom Server mode. Switch to Custom Server in Settings, or use Automatic / My API Keys mode."
+            } else {
+                "Free Local mode needs offline OCR and translation packs running on a connected Custom Server. Switch to Automatic / My API Keys mode, or check Local Models for setup details."
+            }
+        }));
+    }
+
     let is_vision = bubbles.is_empty() && is_allowed_mangadex_image_url(&image_url);
     let cache_key = if is_vision {
         format!("{}|{}|{}|{}|vision-v1", page_id, source_language, target_language, glossary_version)
@@ -1509,7 +1549,7 @@ pub async fn local_translate_page(
     }
 
     // Build ordered candidate key list respecting preferences & quota groups
-    let (candidates, respect_groups, rotation_enabled) = {
+    let (candidates, respect_groups, rotation_enabled, allow_local_fallback) = {
         let store = state.data.lock().map_err(|_| "State locked.")?;
         let pref = store.prefs.get(&user_id).cloned().unwrap_or_default();
         let mut order = vec![pref.preferred_provider.clone()];
@@ -1543,10 +1583,15 @@ pub async fn local_translate_page(
                 }
             }
         }
-        (list, pref.respect_quota_groups, pref.rotation_enabled)
+        (list, pref.respect_quota_groups, pref.rotation_enabled, pref.allow_local_fallback)
     };
 
     if candidates.is_empty() {
+        let local_note = if effective_mode == "auto" && allow_local_fallback {
+            " Local offline fallback is unavailable in Built-in mode because no Custom Server with offline packs is connected."
+        } else {
+            ""
+        };
         return Ok(json!({
             "success": false,
             "page_id": page_id,
@@ -1558,7 +1603,7 @@ pub async fn local_translate_page(
             "cache_scope": "private",
             "bubbles": [],
             "original_image_url": image_url,
-            "error_message": "Add a Google Gemini, OpenRouter, or Groq API key in AI & Keys to translate comic pages."
+            "error_message": format!("No eligible API key is enabled right now. Add or enable a Google Gemini, OpenRouter, or Groq key in AI & Keys.{}", local_note)
         }));
     }
 
@@ -1712,8 +1757,423 @@ pub async fn local_translate_page(
         "cache_scope": "private",
         "bubbles": [],
         "original_image_url": image_url,
+        "error_message": if effective_mode == "auto" && allow_local_fallback {
+            format!("{} Local offline fallback is not ready (no Custom Server with offline packs detected).", last_err)
+        } else {
+            last_err
+        }
+    }))
+}
+
+fn is_local_host_url(url: &str) -> bool {
+    let rest = if let Some(r) = url.strip_prefix("http://") {
+        r
+    } else if let Some(r) = url.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("").to_lowercase();
+    host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1"
+}
+
+fn probe_local_env() -> Value {
+    use std::process::Command;
+    let script = "import importlib.util, json; print(json.dumps({'paddleocr': bool(importlib.util.find_spec('paddleocr')), 'argostranslate': bool(importlib.util.find_spec('argostranslate')), 'opus_mt': bool(importlib.util.find_spec('transformers') and importlib.util.find_spec('sentencepiece'))}))";
+    let mut python_ok = false;
+    let mut has_paddle = false;
+    let mut has_argos = false;
+    let mut has_opus = false;
+    for bin in ["python", "python3"] {
+        if let Ok(out) = Command::new(bin).args(["-c", script]).output() {
+            if out.status.success() {
+                python_ok = true;
+                if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
+                    has_paddle = v["paddleocr"].as_bool().unwrap_or(false);
+                    has_argos = v["argostranslate"].as_bool().unwrap_or(false);
+                    has_opus = v["opus_mt"].as_bool().unwrap_or(false);
+                }
+                break;
+            }
+        }
+    }
+    let st = |flag: bool| if flag { "installed" } else { "not_installed" };
+    let models = vec![
+        json!({ "id": "paddleocr-multilingual", "name": "PaddleOCR (JP/KR/ZH/EN)", "model_type": "ocr", "engine": "paddleocr", "source_language": "auto", "target_language": "text", "size_mb": 190, "required_storage_mb": 420, "description": "High-accuracy comic text detection & OCR for optional server mode.", "install_command": "pip install paddleocr paddlepaddle", "status": st(has_paddle), "progress": if has_paddle { 100 } else { 0 } }),
+        json!({ "id": "argos-ja-en", "name": "Argos Translate: JA → EN", "model_type": "translation", "engine": "argostranslate", "source_language": "ja", "target_language": "en", "size_mb": 115, "required_storage_mb": 240, "description": "Offline Japanese to English neural translation for optional server mode.", "install_command": "pip install argostranslate", "status": st(has_argos), "progress": if has_argos { 100 } else { 0 } }),
+        json!({ "id": "argos-ko-en", "name": "Argos Translate: KO → EN", "model_type": "translation", "engine": "argostranslate", "source_language": "ko", "target_language": "en", "size_mb": 110, "required_storage_mb": 230, "description": "Offline Korean to English translation for manhwa dialogue.", "install_command": "pip install argostranslate", "status": st(has_argos), "progress": if has_argos { 100 } else { 0 } }),
+        json!({ "id": "argos-zh-en", "name": "Argos Translate: ZH → EN", "model_type": "translation", "engine": "argostranslate", "source_language": "zh", "target_language": "en", "size_mb": 108, "required_storage_mb": 225, "description": "Offline Chinese to English translation for manhua dialogue.", "install_command": "pip install argostranslate", "status": st(has_argos), "progress": if has_argos { 100 } else { 0 } }),
+        json!({ "id": "opus-mt-en-hi", "name": "OPUS-MT: EN → HI (Hindi)", "model_type": "translation", "engine": "opus_mt", "source_language": "en", "target_language": "hi", "size_mb": 295, "required_storage_mb": 650, "description": "Helsinki-NLP offline English to Hindi model for optional server mode.", "install_command": "pip install transformers sentencepiece torch", "status": st(has_opus), "progress": if has_opus { 100 } else { 0 } }),
+    ];
+    let installed_count = models.iter().filter(|m| m["status"] == "installed").count();
+    let total_count = models.len();
+    json!({
+        "models": models,
+        "installed_count": installed_count,
+        "total_count": total_count,
+        "sidecar_connected": false,
+        "python_detected": python_ok,
+        "ocr_ready": has_paddle,
+        "translation_ready": has_argos || has_opus,
+        "environment_label": if python_ok {
+            "Built-in mode (local Python detected, no server attached)"
+        } else {
+            "Built-in mode (no local translation server attached)"
+        },
+        "checked_at": Utc::now().to_rfc3339()
+    })
+}
+
+#[tauri::command]
+pub async fn local_probe_local_models() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(probe_local_env)
+        .await
+        .map_err(|_| "Could not inspect local environment.".to_string())
+}
+
+#[tauri::command]
+pub async fn local_check_server_health(
+    url: String,
+    allow_insecure_http: bool,
+    kind: Option<String>,
+) -> Result<Value, String> {
+    let cleaned = url.trim().trim_end_matches('/').to_string();
+    let checked_at = Utc::now().to_rfc3339();
+    if !(cleaned.starts_with("https://") || cleaned.starts_with("http://")) {
+        return Ok(json!({
+            "ok": false,
+            "latency_ms": 0,
+            "message": "Server URL must start with https:// or http://.",
+            "url": cleaned,
+            "checked_at": checked_at
+        }));
+    }
+    if cleaned.starts_with("http://") && !is_local_host_url(&cleaned) && !allow_insecure_http {
+        return Ok(json!({
+            "ok": false,
+            "latency_ms": 0,
+            "message": "Plain HTTP to a remote server is blocked for safety. Use HTTPS or enable local HTTP override.",
+            "url": cleaned,
+            "checked_at": checked_at
+        }));
+    }
+    let is_sd = kind.as_deref() == Some("image");
+    let probe_url = if is_sd {
+        format!("{}/sdapi/v1/sd-models", cleaned)
+    } else {
+        format!("{}/api/v1/translate/languages", cleaned)
+    };
+    let start = std::time::Instant::now();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .map_err(|_| "Could not create network client.".to_string())?;
+    match client.get(&probe_url).send().await {
+        Ok(r) => {
+            let ms = start.elapsed().as_millis() as i64;
+            let code = r.status().as_u16();
+            if r.status().is_success() {
+                Ok(json!({
+                    "ok": true,
+                    "status_code": code,
+                    "latency_ms": ms,
+                    "message": if is_sd {
+                        format!("Image server connected ({} ms).", ms)
+                    } else {
+                        format!("Custom Server connected ({} ms).", ms)
+                    },
+                    "url": cleaned,
+                    "checked_at": checked_at
+                }))
+            } else {
+                Ok(json!({
+                    "ok": false,
+                    "status_code": code,
+                    "latency_ms": ms,
+                    "message": format!("Server responded with HTTP {}.", code),
+                    "url": cleaned,
+                    "checked_at": checked_at
+                }))
+            }
+        }
+        Err(_) => Ok(json!({
+            "ok": false,
+            "latency_ms": start.elapsed().as_millis() as i64,
+            "message": if is_sd {
+                "Could not reach an SDXL-compatible Image Server at this URL."
+            } else {
+                "Could not reach the Custom Server at this URL. Check that it is running."
+            },
+            "url": cleaned,
+            "checked_at": checked_at
+        })),
+    }
+}
+
+#[tauri::command]
+pub async fn local_enhance_prompt(
+    state: State<'_, BackendState>,
+    user_id: String,
+    prompt: String,
+    negative_prompt: String,
+    style_preset: String,
+    manga_color: bool,
+) -> Result<Value, String> {
+    let cleaned_prompt = prompt.trim();
+    if cleaned_prompt.is_empty() {
+        return Ok(json!({
+            "ok": false,
+            "enhanced_prompt": "",
+            "negative_prompt": negative_prompt,
+            "style_tags": [],
+            "composition_note": "",
+            "error_message": "Enter a rough comic scene idea first."
+        }));
+    }
+
+    let (candidates, respect_groups, rotation_enabled) = {
+        let store = state.data.lock().map_err(|_| "State locked.")?;
+        let pref = store.prefs.get(&user_id).cloned().unwrap_or_default();
+        let mut order = vec![pref.preferred_provider.clone()];
+        for p in pref.provider_order {
+            if !order.contains(&p) {
+                order.push(p);
+            }
+        }
+        let mut list = Vec::new();
+        for p in order {
+            let mut ks: Vec<StoredKey> = store
+                .keys
+                .iter()
+                .filter(|k| k.user_id == user_id && k.provider == p && k.is_enabled)
+                .cloned()
+                .collect();
+            ks.sort_by_key(|k| k.priority);
+            for k in ks {
+                if k.status == "invalid" || k.status == "forbidden" || is_cooldown_active(&k.cooldown_until) {
+                    continue;
+                }
+                let fp = group_fp(&k.user_id, &k.provider, &k.project_group_label, &k.id);
+                if pref.respect_quota_groups && is_cooldown_active(&store.quota_cooldowns.get(&fp).cloned()) {
+                    continue;
+                }
+                if let Ok(raw) = state.decrypt(&k.encrypted_key) {
+                    list.push((k, raw, fp));
+                }
+            }
+        }
+        (list, pref.respect_quota_groups, pref.rotation_enabled)
+    };
+
+    if candidates.is_empty() {
+        return Ok(json!({
+            "ok": false,
+            "enhanced_prompt": "",
+            "negative_prompt": negative_prompt,
+            "style_tags": [],
+            "composition_note": "",
+            "error_message": "Add a Google Gemini, OpenRouter, or Groq API key in AI & Keys to use Prompt Enhancer."
+        }));
+    }
+
+    let sys = format!(
+        "You are an expert anime/webtoon illustration prompt engineer. Rewrite the user's rough scene idea into a rich, vivid image generation prompt optimized for '{}'{}. Return ONLY valid JSON: {{\"enhanced_prompt\":\"...\",\"negative_prompt\":\"...\",\"style_tags\":[\"...\"],\"composition_note\":\"...\"}}",
+        style_preset,
+        if manga_color { " in crisp manga color style" } else { "" }
+    );
+    let user_msg = format!(
+        "Scene idea: {}\nCurrent negative prompt: {}",
+        cleaned_prompt,
+        negative_prompt.trim()
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| "Could not create HTTP client.".to_string())?;
+    let mut exhausted_groups = HashSet::new();
+    let mut last_err = "Could not enhance prompt right now.".to_string();
+
+    for (key_meta, raw_key, fp) in candidates {
+        if respect_groups && exhausted_groups.contains(&fp) {
+            continue;
+        }
+        let model = key_meta.preferred_model.clone().unwrap_or_else(|| "auto".into());
+        let resp_res: Result<(String, String), (Option<u16>, String)> = match key_meta.provider.as_str() {
+            "gemini" => {
+                let mut ms = Vec::new();
+                if !model.is_empty() && model != "auto" && model != "gemini-2.0-flash" {
+                    ms.push(model);
+                }
+                for d in discover_gemini_flash_models(&client, &raw_key).await {
+                    if !ms.contains(&d) { ms.push(d); }
+                }
+                ms.truncate(2);
+                let mut out = Err((Some(404), "No available Gemini model found.".into()));
+                for m in ms {
+                    let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent", m);
+                    if let Ok(r) = client
+                        .post(&url)
+                        .header("x-goog-api-key", &raw_key)
+                        .json(&json!({
+                            "systemInstruction": { "parts": [{ "text": sys }] },
+                            "contents": [{ "role": "user", "parts": [{ "text": user_msg }] }],
+                            "generationConfig": { "temperature": 0.6, "responseMimeType": "application/json" }
+                        }))
+                        .send()
+                        .await
+                    {
+                        let st = r.status().as_u16();
+                        if r.status().is_success() {
+                            if let Ok(data) = r.json::<Value>().await {
+                                let t = data["candidates"][0]["content"]["parts"][0]["text"].as_str().unwrap_or("").to_string();
+                                out = Ok((t, m));
+                                break;
+                            }
+                        } else {
+                            let b = r.text().await.unwrap_or_default();
+                            out = Err((Some(st), friendly_provider_status("gemini", st, &b)));
+                            if st != 404 { break; }
+                        }
+                    }
+                }
+                out
+            }
+            "openrouter" | "groq" => {
+                let url = if key_meta.provider == "openrouter" {
+                    "https://openrouter.ai/api/v1/chat/completions"
+                } else {
+                    "https://api.groq.com/openai/v1/chat/completions"
+                };
+                let mut ms = Vec::new();
+                if key_meta.provider == "openrouter" {
+                    if !model.is_empty() && model != "auto" { ms.push(model); }
+                    ms.push("openrouter/free".into());
+                } else {
+                    if !model.is_empty() && model != "auto" { ms.push(model); }
+                    for d in discover_groq_models(&client, &raw_key, false).await {
+                        if !ms.contains(&d) { ms.push(d); }
+                    }
+                }
+                ms.truncate(2);
+                let mut out = Err((Some(404), format!("No available {} model found.", key_meta.provider)));
+                for m in ms {
+                    if let Ok(r) = client
+                        .post(url)
+                        .bearer_auth(&raw_key)
+                        .json(&json!({
+                            "model": m,
+                            "temperature": 0.6,
+                            "response_format": { "type": "json_object" },
+                            "messages": [
+                                { "role": "system", "content": sys },
+                                { "role": "user", "content": user_msg }
+                            ]
+                        }))
+                        .send()
+                        .await
+                    {
+                        let st = r.status().as_u16();
+                        if r.status().is_success() {
+                            if let Ok(data) = r.json::<Value>().await {
+                                let t = data["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+                                out = Ok((t, m));
+                                break;
+                            }
+                        } else {
+                            let b = r.text().await.unwrap_or_default();
+                            out = Err((Some(st), friendly_provider_status(&key_meta.provider, st, &b)));
+                            if st != 404 && st != 400 { break; }
+                        }
+                    }
+                }
+                out
+            }
+            _ => Err((Some(400), "Unsupported provider.".into())),
+        };
+
+        match resp_res {
+            Ok((raw_text, used_model)) => {
+                if let Ok(parsed) = serde_json::from_str::<Value>(extract_json_object(&raw_text)) {
+                    let enhanced = parsed["enhanced_prompt"].as_str().unwrap_or("").trim().to_string();
+                    if !enhanced.is_empty() {
+                        let mut store = state.data.lock().map_err(|_| "State locked.")?;
+                        if let Some(k) = store.keys.iter_mut().find(|k| k.id == key_meta.id) {
+                            k.requests_count += 1;
+                            k.success_count += 1;
+                            k.last_used_at = Some(Utc::now().to_rfc3339());
+                            k.last_error = None;
+                        }
+                        save_store(&state.store_path, &store);
+                        return Ok(json!({
+                            "ok": true,
+                            "enhanced_prompt": enhanced,
+                            "negative_prompt": parsed["negative_prompt"].as_str().unwrap_or(negative_prompt.trim()),
+                            "style_tags": parsed["style_tags"].as_array().cloned().unwrap_or_default(),
+                            "composition_note": parsed["composition_note"].as_str().unwrap_or(""),
+                            "provider": key_meta.provider,
+                            "model": used_model
+                        }));
+                    }
+                }
+                last_err = "AI returned an incomplete format. Please retry.".into();
+            }
+            Err((code, msg)) => {
+                last_err = msg;
+                if code == Some(429) {
+                    exhausted_groups.insert(fp.clone());
+                }
+                if !rotation_enabled {
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": false,
+        "enhanced_prompt": "",
+        "negative_prompt": negative_prompt,
+        "style_tags": [],
+        "composition_note": "",
         "error_message": last_err
     }))
+}
+
+#[tauri::command]
+pub async fn local_sd_request(
+    url: String,
+    endpoint: String,
+    body: Value,
+    allow_insecure_http: bool,
+) -> Result<Value, String> {
+    let base = url.trim().trim_end_matches('/');
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        return Err("Image server URL must start with https:// or http://.".into());
+    }
+    if base.starts_with("http://") && !is_local_host_url(base) && !allow_insecure_http {
+        return Err("Plain HTTP to a remote image server is blocked. Use HTTPS or allow local HTTP.".into());
+    }
+    if !matches!(endpoint.as_str(), "/sdapi/v1/txt2img" | "/sdapi/v1/img2img" | "/sdapi/v1/extra-single-image") {
+        return Err("Unsupported image server endpoint.".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|_| "Could not create network client.".to_string())?;
+    let resp = client
+        .post(format!("{}{}", base, endpoint))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| "Could not reach the Image Server. Make sure it is running with API mode enabled.".to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("Image server returned HTTP {}.", status.as_u16()));
+    }
+    resp.json::<Value>()
+        .await
+        .map_err(|_| "Invalid response from Image Server.".to_string())
 }
 
 fn is_allowed_mangadex_image_url(url: &str) -> bool {
@@ -1759,6 +2219,22 @@ pub async fn online_fetch_json(url: String) -> Result<Value, String> {
         .map_err(|e| format!("Invalid response from online catalog: {}", e))
 }
 
+fn derive_key_health_status(k: &StoredKey) -> String {
+    if !k.is_enabled {
+        return "disabled".into();
+    }
+    if matches!(k.status.as_str(), "invalid" | "forbidden" | "rate_limited") {
+        return k.status.clone();
+    }
+    if k.requests_count > 0 && k.success_count == 0 && k.failure_count > 0 {
+        return "error".into();
+    }
+    if k.failure_count > 0 && k.last_error.is_some() {
+        return "degraded".into();
+    }
+    "active".into()
+}
+
 #[tauri::command]
 pub fn local_get_dashboard(state: State<'_, BackendState>, user_id: String) -> Result<Value, String> {
     let store = state.data.lock().map_err(|_| "State locked.")?;
@@ -1768,37 +2244,60 @@ pub fn local_get_dashboard(state: State<'_, BackendState>, user_id: String) -> R
     let fail_req = rows.iter().filter(|r| !r.success).count() as i64;
     let cache_hits = rows.iter().filter(|r| r.cache_hit).count() as i64;
     let pages: i64 = rows.iter().map(|r| r.translated_pages).sum();
+    let local_pages: i64 = rows
+        .iter()
+        .filter(|r| r.provider == "local" && r.success)
+        .map(|r| r.translated_pages)
+        .sum();
     let in_tok: i64 = rows.iter().map(|r| r.input_tokens).sum();
     let out_tok: i64 = rows.iter().map(|r| r.output_tokens).sum();
     let rate = if total_req > 0 { ((cache_hits as f64 / total_req as f64) * 1000.0).round() / 10.0 } else { 0.0 };
 
-    let mut day_map: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    // Build rolling 7-day time-series (pages, cache_hits, failed, tokens)
+    let mut day_map: HashMap<String, (i64, i64, i64, i64)> = HashMap::new();
     for r in &rows {
-        let e = day_map.entry(r.day.clone()).or_insert((0, 0, 0));
+        let e = day_map.entry(r.day.clone()).or_insert((0, 0, 0, 0));
         e.0 += r.translated_pages;
         if r.cache_hit { e.1 += 1; }
-        e.2 += r.input_tokens + r.output_tokens;
+        if !r.success { e.2 += 1; }
+        e.3 += r.input_tokens + r.output_tokens;
     }
-    let mut trend: Vec<Value> = day_map
-        .into_iter()
-        .map(|(day, (p, c, t))| json!({ "day": day, "pages": p, "cache_hits": c, "tokens": t }))
+    let today = Utc::now();
+    let trend: Vec<Value> = (0..7)
+        .rev()
+        .map(|offset| {
+            let day = (today - Duration::days(offset)).format("%m/%d").to_string();
+            let (p, c, f, t) = day_map.get(&day).copied().unwrap_or((0, 0, 0, 0));
+            json!({ "day": day, "pages": p, "cache_hits": c, "failed": f, "tokens": t })
+        })
         .collect();
-    trend.sort_by(|a, b| a["day"].as_str().cmp(&b["day"].as_str()));
 
     let providers: Vec<Value> = ["gemini", "openrouter", "groq", "local"]
         .into_iter()
         .map(|pid| {
             let pr: Vec<&&UsageEntry> = rows.iter().filter(|r| r.provider == pid).collect();
+            let display_name = match pid {
+                "gemini" => "Google Gemini",
+                "openrouter" => "OpenRouter",
+                "groq" => "Groq",
+                _ => "Local Offline",
+            };
+            let last_error = store
+                .keys
+                .iter()
+                .filter(|k| k.user_id == user_id && k.provider == pid)
+                .find_map(|k| k.last_error.clone());
             json!({
                 "provider": pid,
-                "display_name": if pid == "local" { "Local Engine" } else { pid },
+                "display_name": display_name,
                 "requests": pr.len(),
                 "successful": pr.iter().filter(|r| r.success).count(),
                 "failed": pr.iter().filter(|r| !r.success).count(),
                 "input_tokens": pr.iter().map(|r| r.input_tokens).sum::<i64>(),
                 "output_tokens": pr.iter().map(|r| r.output_tokens).sum::<i64>(),
                 "translated_pages": pr.iter().map(|r| r.translated_pages).sum::<i64>(),
-                "quota_note": "Quota information unavailable — showing locally observed usage."
+                "last_error": last_error,
+                "quota_note": if pid == "local" { "No cloud quota used" } else { "Observed locally" }
             })
         })
         .collect();
@@ -1807,17 +2306,24 @@ pub fn local_get_dashboard(state: State<'_, BackendState>, user_id: String) -> R
         .keys
         .iter()
         .filter(|k| k.user_id == user_id)
-        .map(|k| json!({
-            "id": k.id,
-            "provider": k.provider,
-            "key_name": k.key_name,
-            "masked_key": k.masked_key,
-            "status": k.status,
-            "priority": k.priority,
-            "requests_made": k.requests_count,
-            "cooldown_active": is_cooldown_active(&k.cooldown_until),
-            "quota_note": "Locally observed usage."
-        }))
+        .map(|k| {
+            let health_status = derive_key_health_status(k);
+            json!({
+                "id": k.id,
+                "provider": k.provider,
+                "key_name": k.key_name,
+                "masked_key": k.masked_key,
+                "status": health_status,
+                "priority": k.priority,
+                "requests_made": k.requests_count,
+                "successful_requests": k.success_count,
+                "failed_requests": k.failure_count,
+                "last_used_at": k.last_used_at,
+                "last_error": k.last_error,
+                "cooldown_active": is_cooldown_active(&k.cooldown_until),
+                "quota_note": if k.cooldown_until.as_ref().map(|_| is_cooldown_active(&k.cooldown_until)).unwrap_or(false) { "Cooling down" } else { "Observed locally" }
+            })
+        })
         .collect();
 
     Ok(json!({
@@ -1832,7 +2338,7 @@ pub fn local_get_dashboard(state: State<'_, BackendState>, user_id: String) -> R
             "estimated_input_tokens": in_tok,
             "estimated_output_tokens": out_tok,
             "estimated_total_tokens": in_tok + out_tok,
-            "local_translations_completed": 0,
+            "local_translations_completed": local_pages,
             "shared_cache_entries": store.cache.len()
         },
         "quota_transparency": {

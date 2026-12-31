@@ -29,9 +29,12 @@ import type {
   GlossaryEntry,
   LanguageOption,
   LocalModelItem,
+  LocalModelProbeResult,
   PageTranslationResult,
+  PromptEnhanceResult,
   ProviderConfig,
   ProviderModel,
+  ServerHealthResult,
   TranslationPreferences,
   User,
 } from './types';
@@ -39,9 +42,51 @@ import type {
 const TOKEN_KEY = 'kawaiitoon_desktop_token';
 const URL_KEY = 'kawaiitoon_desktop_backend_url';
 const MODE_KEY = 'kawaiitoon_desktop_conn_mode'; // 'builtin' | 'remote'
+const INSECURE_HTTP_KEY = 'kawaiitoon_desktop_allow_insecure_http';
+const IMAGE_SERVER_KEY = 'kawaiitoon_desktop_image_server_url';
 const BOOKMARKS_KEY = 'kawaiitoon_desktop_bookmarks';
 const GLOSSARY_KEY = 'kawaiitoon_desktop_glossaries';
 const DEFAULT_URL = 'http://localhost:8000';
+const DEFAULT_IMAGE_SERVER_URL = 'http://127.0.0.1:7860';
+
+export function isLocalHostUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return ['localhost', '127.0.0.1', '::1', '10.0.2.2'].includes(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function getAllowInsecureHttp(): boolean {
+  try {
+    return localStorage.getItem(INSECURE_HTTP_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setAllowInsecureHttp(allow: boolean): void {
+  localStorage.setItem(INSECURE_HTTP_KEY, String(allow));
+}
+
+export function getImageServerUrl(): string {
+  try {
+    return (localStorage.getItem(IMAGE_SERVER_KEY) || '').replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function setImageServerUrl(url: string): void {
+  const cleaned = url.trim().replace(/\/+$/, '');
+  if (cleaned) localStorage.setItem(IMAGE_SERVER_KEY, cleaned);
+  else localStorage.removeItem(IMAGE_SERVER_KEY);
+}
+
+export function getDefaultImageServerUrl(): string {
+  return DEFAULT_IMAGE_SERVER_URL;
+}
 
 export function getConnectionMode(): 'builtin' | 'remote' {
   try {
@@ -127,6 +172,12 @@ async function req<T>(
   path: string,
   options: { method?: string; body?: unknown; auth?: boolean } = {}
 ): Promise<T> {
+  const baseUrl = getBackendUrl();
+  if (baseUrl.startsWith('http://') && !isLocalHostUrl(baseUrl) && !getAllowInsecureHttp()) {
+    throw new Error(
+      'Plain HTTP to a remote server is blocked for safety. Use HTTPS or enable "Allow plain HTTP" in Settings.'
+    );
+  }
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const tok = getToken();
   if (options.auth !== false && tok && !tok.startsWith('local:')) {
@@ -135,14 +186,14 @@ async function req<T>(
 
   let res: Response;
   try {
-    res = await fetch(`${getBackendUrl()}/api/v1${path}`, {
+    res = await fetch(`${baseUrl}/api/v1${path}`, {
       method: options.method || 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
   } catch {
     throw new Error(
-      `Could not connect to server at ${getBackendUrl()}. Switch back to Built-in mode or start your backend server.`
+      `Could not connect to server at ${baseUrl}. Switch back to Built-in mode or start your backend server.`
     );
   }
 
@@ -412,8 +463,10 @@ export const api = {
         keyId: id,
         keyName: payload.key_name ?? null,
         apiKey: payload.api_key ?? null,
-        preferredModel: payload.preferred_model ?? null,
-        projectGroupLabel: payload.project_group_label ?? null,
+        preferredModel:
+          payload.preferred_model !== undefined ? payload.preferred_model : null,
+        projectGroupLabel:
+          payload.project_group_label !== undefined ? payload.project_group_label : null,
         isEnabled: payload.is_enabled ?? null,
       });
     }
@@ -550,6 +603,7 @@ export const api = {
         glossary,
         glossaryVersion: 1,
         forceRefresh: Boolean(payload.force_refresh),
+        mode: payload.mode ?? null,
       });
     }
     if (useBuiltin() && isTauriRuntime()) {
@@ -575,6 +629,7 @@ export const api = {
         glossary,
         glossaryVersion: 1,
         forceRefresh: Boolean(payload.force_refresh),
+        mode: payload.mode ?? null,
       });
     }
     return req<PageTranslationResult>('/translate/page', { method: 'POST', body: payload });
@@ -674,15 +729,140 @@ export const api = {
     return req<DashboardData>('/dashboard/usage');
   },
 
-  listLocalModels: async () => {
-    if (useBuiltin()) return { models: BUNDLED_LOCAL_MODELS };
-    return req<{ models: LocalModelItem[] }>('/local-models');
+  listLocalModels: async (): Promise<LocalModelProbeResult> => {
+    if (useBuiltin()) {
+      if (isTauriRuntime()) {
+        return tauriInvoke<LocalModelProbeResult>('local_probe_local_models');
+      }
+      return {
+        models: BUNDLED_LOCAL_MODELS,
+        installed_count: 0,
+        total_count: BUNDLED_LOCAL_MODELS.length,
+        sidecar_connected: false,
+        environment_label: 'Browser preview (no server attached)',
+        checked_at: new Date().toISOString(),
+        ocr_ready: false,
+        translation_ready: false,
+      };
+    }
+    const res = await req<{ models: LocalModelItem[] }>('/local-models');
+    const ocrReady = res.models.some((m) => m.model_type === 'ocr' && m.status === 'installed');
+    const trReady = res.models.some((m) => m.model_type === 'translation' && m.status === 'installed');
+    return {
+      models: res.models,
+      installed_count: res.models.filter((m) => m.status === 'installed').length,
+      total_count: res.models.length,
+      sidecar_connected: true,
+      environment_label: `Custom Server (${getBackendUrl()})`,
+      checked_at: new Date().toISOString(),
+      ocr_ready: ocrReady,
+      translation_ready: trReady,
+    };
   },
 
-  refreshLocalModels: async () => {
-    if (useBuiltin()) return { installed_count: 0, total_count: BUNDLED_LOCAL_MODELS.length };
-    return req<{ installed_count: number; total_count: number }>('/local-models/refresh', {
+  refreshLocalModels: async (): Promise<LocalModelProbeResult> => {
+    if (useBuiltin()) {
+      return api.listLocalModels();
+    }
+    await req<{ installed_count: number; total_count: number }>('/local-models/refresh', {
       method: 'POST',
     });
+    return api.listLocalModels();
+  },
+
+  checkServerHealth: async (
+    url: string,
+    kind: 'backend' | 'image' = 'backend'
+  ): Promise<ServerHealthResult> => {
+    const cleaned = url.trim().replace(/\/+$/, '');
+    if (isTauriRuntime()) {
+      return tauriInvoke<ServerHealthResult>('local_check_server_health', {
+        url: cleaned,
+        allowInsecureHttp: getAllowInsecureHttp(),
+        kind,
+      });
+    }
+    const start = performance.now();
+    try {
+      const target =
+        kind === 'image' ? `${cleaned}/sdapi/v1/sd-models` : `${cleaned}/api/v1/translate/languages`;
+      const resp = await fetch(target);
+      const latency = Math.round(performance.now() - start);
+      return {
+        ok: resp.ok,
+        status_code: resp.status,
+        latency_ms: latency,
+        message: resp.ok
+          ? `${kind === 'image' ? 'Image server' : 'Custom Server'} connected (${latency} ms).`
+          : `Server responded with HTTP ${resp.status}.`,
+        url: cleaned,
+        checked_at: new Date().toISOString(),
+      };
+    } catch {
+      return {
+        ok: false,
+        latency_ms: Math.round(performance.now() - start),
+        message: `Could not reach ${kind === 'image' ? 'Image Server' : 'Custom Server'} at this URL.`,
+        url: cleaned,
+        checked_at: new Date().toISOString(),
+      };
+    }
+  },
+
+  enhancePrompt: async (payload: {
+    prompt: string;
+    negative_prompt: string;
+    style_preset: string;
+    manga_color: boolean;
+  }): Promise<PromptEnhanceResult> => {
+    if (useBuiltin() && isTauriRuntime()) {
+      return tauriInvoke<PromptEnhanceResult>('local_enhance_prompt', {
+        userId: activeLocalUserId(),
+        prompt: payload.prompt,
+        negativePrompt: payload.negative_prompt,
+        stylePreset: payload.style_preset,
+        mangaColor: payload.manga_color,
+      });
+    }
+    return {
+      ok: false,
+      enhanced_prompt: '',
+      negative_prompt: payload.negative_prompt,
+      style_tags: [],
+      composition_note: '',
+      error_message:
+        'Prompt Enhancer runs directly in Built-in mode on Desktop with your Gemini, OpenRouter, or Groq key.',
+    };
+  },
+
+  runImageServerAction: async (
+    url: string,
+    endpoint: '/sdapi/v1/txt2img' | '/sdapi/v1/img2img' | '/sdapi/v1/extra-single-image',
+    body: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<{ images: string[] }> => {
+    const cleaned = url.trim().replace(/\/+$/, '');
+    if (isTauriRuntime()) {
+      const data = await tauriInvoke<any>('local_sd_request', {
+        url: cleaned,
+        endpoint,
+        body,
+        allowInsecureHttp: getAllowInsecureHttp(),
+      });
+      if (data?.images && Array.isArray(data.images)) return { images: data.images };
+      if (typeof data?.image === 'string') return { images: [data.image] };
+      throw new Error('Image server returned no image data.');
+    }
+    const resp = await fetch(`${cleaned}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!resp.ok) throw new Error(`Image server returned HTTP ${resp.status}.`);
+    const data = await resp.json();
+    if (Array.isArray(data?.images)) return { images: data.images };
+    if (typeof data?.image === 'string') return { images: [data.image] };
+    throw new Error('Image server returned no image data.');
   },
 };

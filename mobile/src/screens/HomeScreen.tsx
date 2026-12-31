@@ -73,7 +73,7 @@ export const HomeScreen: React.FC = () => {
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <TouchableOpacity
-              onPress={() => navigation.navigate('AISettings')}
+              onPress={() => navigation.navigate('Profile', { section: 'ai-keys' })}
               style={styles.aiPillBtn}
               activeOpacity={0.85}
             >

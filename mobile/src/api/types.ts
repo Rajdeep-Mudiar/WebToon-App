@@ -210,6 +210,37 @@ export interface LocalModelItem {
   progress: number;
 }
 
+export interface LocalModelProbeResult {
+  models: LocalModelItem[];
+  installed_count: number;
+  total_count: number;
+  sidecar_connected: boolean;
+  environment_label: string;
+  checked_at: string;
+  ocr_ready: boolean;
+  translation_ready: boolean;
+}
+
+export interface ServerHealthResult {
+  ok: boolean;
+  status_code?: number;
+  latency_ms: number;
+  message: string;
+  url: string;
+  checked_at: string;
+}
+
+export interface PromptEnhanceResult {
+  ok: boolean;
+  enhanced_prompt: string;
+  negative_prompt: string;
+  style_tags: string[];
+  composition_note: string;
+  provider?: string;
+  model?: string;
+  error_message?: string;
+}
+
 export interface DashboardData {
   summary: {
     total_translated_pages: number;
@@ -239,6 +270,7 @@ export interface DashboardData {
     input_tokens: number;
     output_tokens: number;
     translated_pages: number;
+    last_error?: string | null;
     quota_source: string;
     quota_note: string;
   }>;
@@ -265,6 +297,7 @@ export interface DashboardData {
     day: string;
     pages: number;
     cache_hits: number;
+    failed?: number;
     tokens: number;
   }>;
 }

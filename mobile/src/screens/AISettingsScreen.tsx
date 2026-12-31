@@ -13,11 +13,12 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 
-import { api } from '../api/client';
+import { api, getApiBaseUrl, getConnectionMode } from '../api/client';
 import type {
   APIKeyItem,
+  LocalModelProbeResult,
   ProviderConfig,
   ProviderModel,
   TranslationMode,
@@ -34,7 +35,10 @@ import {
 import { useToast } from '../context/ToastContext';
 import { colors, radius, shadows, spacing } from '../theme/tokens';
 
-export const AISettingsScreen: React.FC = () => {
+export const AISettingsScreen: React.FC<{ embedded?: boolean; onOpenLocalModels?: () => void }> = ({
+  embedded = false,
+  onOpenLocalModels,
+}) => {
   const navigation = useNavigation<any>();
   const { showToast } = useToast();
 
@@ -42,6 +46,8 @@ export const AISettingsScreen: React.FC = () => {
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [keys, setKeys] = useState<APIKeyItem[]>([]);
   const [prefs, setPrefs] = useState<TranslationPreferences | null>(null);
+  const [localProbe, setLocalProbe] = useState<LocalModelProbeResult | null>(null);
+  const [connMode, setConnMode] = useState<'builtin' | 'remote'>(getConnectionMode());
   const [modelsByProvider, setModelsByProvider] = useState<Record<string, ProviderModel[]>>({});
   const [selectedProvFilter, setSelectedProvFilter] = useState<string>('all');
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
@@ -60,15 +66,18 @@ export const AISettingsScreen: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   const loadAll = useCallback(async () => {
+    setConnMode(getConnectionMode());
     try {
-      const [pRes, kRes, prefRes] = await Promise.all([
+      const [pRes, kRes, prefRes, lmRes] = await Promise.all([
         api.listProviders(),
         api.listKeys(),
         api.getPreferences(),
+        api.listLocalModels().catch(() => null),
       ]);
       setProviders(pRes.providers);
       setKeys(kRes.keys);
       setPrefs(prefRes.preferences);
+      setLocalProbe(lmRes);
     } catch (err: any) {
       showToast(err?.message || 'Failed to load AI settings.', 'error');
     } finally {
@@ -76,9 +85,11 @@ export const AISettingsScreen: React.FC = () => {
     }
   }, [showToast]);
 
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  useFocusEffect(
+    useCallback(() => {
+      loadAll();
+    }, [loadAll])
+  );
 
   const loadModels = async (providerId: string) => {
     try {
@@ -91,14 +102,22 @@ export const AISettingsScreen: React.FC = () => {
 
   const updatePref = async (patch: Partial<TranslationPreferences>) => {
     if (!prefs) return;
-    setPrefs({ ...prefs, ...patch });
+    const prev = prefs;
+    const nextPatch: Partial<TranslationPreferences> = { ...patch };
+    if (patch.preferred_provider) {
+      const others = (prefs.provider_order || ['gemini', 'openrouter', 'groq']).filter(
+        (id) => id !== patch.preferred_provider
+      );
+      nextPatch.provider_order = [patch.preferred_provider, ...others];
+    }
+    setPrefs({ ...prefs, ...nextPatch });
     try {
-      const res = await api.updatePreferences(patch);
+      const res = await api.updatePreferences(nextPatch);
       setPrefs(res.preferences);
-      showToast('Preferences saved.', 'success');
+      showToast('Routing preferences saved.', 'success');
     } catch (err: any) {
+      setPrefs(prev);
       showToast(err?.message || 'Could not update preference.', 'error');
-      loadAll();
     }
   };
 
@@ -160,11 +179,11 @@ export const AISettingsScreen: React.FC = () => {
         await api.updateKey(editingKey.id, {
           key_name: formName.trim(),
           api_key: formApiKey.trim() || undefined,
-          preferred_model: formModel === 'auto' ? undefined : formModel,
-          project_group_label: formGroup.trim() || undefined,
+          preferred_model: formModel === 'auto' ? '' : formModel,
+          project_group_label: formGroup.trim(),
           is_enabled: formEnabled,
         });
-        showToast('API key updated securely.', 'success');
+        showToast('API key updated safely.', 'success');
       } else {
         await api.createKey({
           provider: formProvider,
@@ -174,7 +193,12 @@ export const AISettingsScreen: React.FC = () => {
           project_group_label: formGroup.trim() || undefined,
           is_enabled: formEnabled,
         });
-        showToast('API key encrypted & saved!', 'success');
+        showToast(
+          connMode === 'builtin'
+            ? 'API key locked safely on this device!'
+            : 'API key saved safely on your Custom Server!',
+          'success'
+        );
       }
       setModalOpen(false);
       setFormApiKey('');
@@ -250,10 +274,22 @@ export const AISettingsScreen: React.FC = () => {
     }
   };
 
-  const visibleKeys =
-    selectedProvFilter === 'all' ? keys : keys.filter((k) => k.provider === selectedProvFilter);
+  const countFor = (provId: string) => keys.filter((k) => k.provider === provId).length;
+  const localFallbackReady = Boolean(localProbe?.sidecar_connected && localProbe?.ocr_ready && localProbe?.translation_ready);
+  const visibleKeys = (
+    selectedProvFilter === 'all' ? keys : keys.filter((k) => k.provider === selectedProvFilter)
+  )
+    .slice()
+    .sort((a, b) => a.provider.localeCompare(b.provider) || a.priority - b.priority);
 
   if (loading) {
+    if (embedded) {
+      return (
+        <View style={{ paddingVertical: 40, alignItems: 'center', justifyContent: 'center' }}>
+          <ActivityIndicator size="large" color={colors.primary} />
+        </View>
+      );
+    }
     return (
       <SafeAreaView style={styles.safe}>
         <ScreenHeaderBar title="AI & Translation" onBack={() => navigation.goBack()} />
@@ -265,22 +301,38 @@ export const AISettingsScreen: React.FC = () => {
   }
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <ScreenHeaderBar
-        title="AI & Translation"
-        subtitle="Encrypted BYO keys · Smart rotation"
-        onBack={() => navigation.goBack()}
-        right={
+    <View style={embedded ? { flex: 1 } : styles.safe}>
+      {embedded ? (
+        <View style={[styles.rowBetween, { marginBottom: spacing.md }]}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={[styles.sectionTitle, { marginBottom: 2 }]}>AI &amp; Translation</Text>
+            <Text style={styles.toggleSub}>
+              {connMode === 'builtin' ? 'Private device vault · Smart rotation' : 'Custom Server · Smart rotation'}
+            </Text>
+          </View>
           <PrimaryButton label="Add Key" icon="add" compact onPress={() => openAddModal()} />
-        }
-      />
+        </View>
+      ) : (
+        <SafeAreaView edges={['top']} style={{ backgroundColor: colors.bg }}>
+          <ScreenHeaderBar
+            title="AI & Translation"
+            subtitle={connMode === 'builtin' ? 'Private device vault · Smart rotation' : 'Custom Server · Smart rotation'}
+            onBack={() => navigation.goBack()}
+            right={
+              <PrimaryButton label="Add Key" icon="add" compact onPress={() => openAddModal()} />
+            }
+          />
+        </SafeAreaView>
+      )}
 
-      <ScrollView contentContainerStyle={styles.scroll}>
-        {/* Security note */}
+      <ScrollView contentContainerStyle={[styles.scroll, embedded && { paddingTop: 4, paddingHorizontal: 0 }]}>
+        {/* Honest storage note matching active connection mode */}
         <View style={styles.secBanner}>
           <Ionicons name="shield-checkmark" size={18} color={colors.mintDeep} />
           <Text style={styles.secText}>
-            Keys are encrypted on the backend server and never stored on your phone or exposed after saving.
+            {connMode === 'builtin'
+              ? 'Built-in Mode: Your API keys are stored safely inside this phone’s private vault, always masked in the app, and never shared.'
+              : `Custom Server (${getApiBaseUrl()}): Your API keys are stored safely on your server and always masked in the app.`}
           </Text>
         </View>
 
@@ -359,7 +411,11 @@ export const AISettingsScreen: React.FC = () => {
             <View style={[styles.toggleRow, { borderBottomWidth: 0 }]}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.toggleLabel}>Allow Local Offline Fallback</Text>
-                <Text style={styles.toggleSub}>Use installed local models if cloud keys are unavailable</Text>
+                <Text style={styles.toggleSub}>
+                  {localFallbackReady
+                    ? 'Offline OCR & translation packs are ready on your server'
+                    : 'Unavailable right now — requires a Custom Server with offline packs'}
+                </Text>
               </View>
               <Switch
                 value={prefs.allow_local_fallback}
@@ -374,21 +430,27 @@ export const AISettingsScreen: React.FC = () => {
         {/* API Keys Section */}
         <View style={styles.rowBetween}>
           <Text style={styles.sectionTitle}>Your API Keys ({keys.length})</Text>
-          <TouchableOpacity onPress={() => navigation.navigate('LocalModels')}>
+          <TouchableOpacity
+            onPress={() =>
+              onOpenLocalModels
+                ? onOpenLocalModels()
+                : navigation.navigate('Profile', { section: 'local-models' })
+            }
+          >
             <Text style={styles.linkText}>Local Models →</Text>
           </TouchableOpacity>
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
           <PillChip
-            label="All Providers"
+            label={`All (${keys.length})`}
             active={selectedProvFilter === 'all'}
             onPress={() => setSelectedProvFilter('all')}
           />
           {providers.map((p) => (
             <PillChip
               key={p.id}
-              label={`${p.display_name} (${p.key_count})`}
+              label={`${p.display_name} (${countFor(p.id)})`}
               active={selectedProvFilter === p.id}
               onPress={() => setSelectedProvFilter(p.id)}
             />
@@ -650,7 +712,7 @@ export const AISettingsScreen: React.FC = () => {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 };
 

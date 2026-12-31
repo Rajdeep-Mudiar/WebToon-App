@@ -32,9 +32,12 @@ import type {
   GlossaryEntry,
   LanguageOption,
   LocalModelItem,
+  LocalModelProbeResult,
   PageTranslationResult,
+  PromptEnhanceResult,
   ProviderConfig,
   ProviderModel,
+  ServerHealthResult,
   TranslationJob,
   TranslationPreferences,
   User,
@@ -43,8 +46,29 @@ import type {
 const TOKEN_STORAGE_KEY = 'kawaiitoon_auth_jwt';
 const BASE_URL_STORAGE_KEY = 'kawaiitoon_api_base_url';
 const CONN_MODE_KEY = 'kawaiitoon_conn_mode'; // 'builtin' | 'remote'
+const INSECURE_HTTP_KEY = 'kawaiitoon_allow_insecure_http';
 const BOOKMARKS_KEY = 'kawaiitoon_local_bookmarks';
 const GLOSSARY_KEY = 'kawaiitoon_local_glossaries';
+
+export function isLocalHostUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return ['localhost', '127.0.0.1', '::1', '10.0.2.2'].includes(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+let cachedAllowInsecureHttp = false;
+
+export function getAllowInsecureHttp(): boolean {
+  return cachedAllowInsecureHttp;
+}
+
+export async function setAllowInsecureHttp(allow: boolean): Promise<void> {
+  cachedAllowInsecureHttp = allow;
+  await AsyncStorage.setItem(INSECURE_HTTP_KEY, String(allow));
+}
 
 function defaultBaseUrl(): string {
   return Platform.OS === 'android' ? 'http://10.0.2.2:8000' : 'http://localhost:8000';
@@ -58,14 +82,16 @@ let cachedConnMode: 'builtin' | 'remote' = 'builtin';
 
 export async function initApiClient(): Promise<void> {
   try {
-    const [savedUrl, savedToken, savedMode] = await Promise.all([
+    const [savedUrl, savedToken, savedMode, savedInsecure] = await Promise.all([
       AsyncStorage.getItem(BASE_URL_STORAGE_KEY),
       AsyncStorage.getItem(TOKEN_STORAGE_KEY),
       AsyncStorage.getItem(CONN_MODE_KEY),
+      AsyncStorage.getItem(INSECURE_HTTP_KEY),
     ]);
     if (savedUrl) cachedBaseUrl = savedUrl.replace(/\/+$/, '');
     if (savedToken) cachedToken = savedToken;
     cachedConnMode = savedMode === 'remote' ? 'remote' : 'builtin';
+    cachedAllowInsecureHttp = savedInsecure === 'true';
   } catch {
     // Keep defaults
   }
@@ -491,8 +517,8 @@ export const api = {
           keyId,
           payload.key_name ?? null,
           payload.api_key ?? null,
-          payload.preferred_model ?? null,
-          payload.project_group_label ?? null,
+          payload.preferred_model !== undefined ? payload.preferred_model : null,
+          payload.project_group_label !== undefined ? payload.project_group_label : null,
           payload.is_enabled !== undefined,
           payload.is_enabled ?? true
         )
@@ -637,6 +663,7 @@ export const api = {
             glossary,
             glossary_version: 1,
             force_refresh: Boolean(payload.force_refresh),
+            mode: payload.mode ?? null,
           })
         )
       );
@@ -666,6 +693,7 @@ export const api = {
             glossary,
             glossary_version: 1,
             force_refresh: Boolean(payload.force_refresh),
+            mode: payload.mode ?? null,
           })
         )
       );
@@ -766,33 +794,98 @@ export const api = {
     return request<DashboardData>('/dashboard/usage');
   },
 
-  listLocalModels: async () => {
-    if (useBuiltin()) return { models: BUNDLED_LOCAL_MODELS };
-    return request<{ models: LocalModelItem[] }>('/local-models');
-  },
-
-  getLocalModelInstallInfo: async (modelId: string) => {
+  listLocalModels: async (): Promise<LocalModelProbeResult> => {
     if (useBuiltin()) {
-      const m = BUNDLED_LOCAL_MODELS.find((x) => x.id === modelId);
-      if (!m) throw new ApiError('Model not found.', 404);
       return {
-        id: m.id,
-        name: m.name,
-        size_mb: m.size_mb,
-        required_storage_mb: m.required_storage_mb,
-        install_command: m.install_command,
-        message: 'Optional offline packs run on the backend server. Switch to Custom Server mode after installing.',
+        models: BUNDLED_LOCAL_MODELS,
+        installed_count: 0,
+        total_count: BUNDLED_LOCAL_MODELS.length,
+        sidecar_connected: false,
+        environment_label: 'Built-in mode (no local translation server attached)',
+        checked_at: new Date().toISOString(),
+        ocr_ready: false,
+        translation_ready: false,
       };
     }
-    return request<{ id: string; name: string; size_mb: number; required_storage_mb: number; install_command: string; message: string }>(
-      `/local-models/${modelId}/install-info`
-    );
+    const res = await request<{ models: LocalModelItem[] }>('/local-models');
+    return {
+      models: res.models,
+      installed_count: res.models.filter((m) => m.status === 'installed').length,
+      total_count: res.models.length,
+      sidecar_connected: true,
+      environment_label: `Custom Server (${cachedBaseUrl})`,
+      checked_at: new Date().toISOString(),
+      ocr_ready: res.models.some((m) => m.model_type === 'ocr' && m.status === 'installed'),
+      translation_ready: res.models.some((m) => m.model_type === 'translation' && m.status === 'installed'),
+    };
   },
 
-  refreshLocalModels: async () => {
-    if (useBuiltin()) return { installed_count: 0, total_count: BUNDLED_LOCAL_MODELS.length };
-    return request<{ installed_count: number; total_count: number }>('/local-models/refresh', {
+  refreshLocalModels: async (): Promise<LocalModelProbeResult> => {
+    if (useBuiltin()) return api.listLocalModels();
+    await request<{ installed_count: number; total_count: number }>('/local-models/refresh', {
       method: 'POST',
     });
+    return api.listLocalModels();
+  },
+
+  checkServerHealth: async (url: string): Promise<ServerHealthResult> => {
+    const cleaned = url.trim().replace(/\/+$/, '');
+    const checked_at = new Date().toISOString();
+    if (!(cleaned.startsWith('https://') || cleaned.startsWith('http://'))) {
+      return { ok: false, latency_ms: 0, message: 'Server URL must start with https:// or http://.', url: cleaned, checked_at };
+    }
+    if (cleaned.startsWith('http://') && !isLocalHostUrl(cleaned) && !cachedAllowInsecureHttp) {
+      return { ok: false, latency_ms: 0, message: 'Remote plain HTTP is blocked for safety. Use HTTPS or enable private network override.', url: cleaned, checked_at };
+    }
+    const start = Date.now();
+    try {
+      const resp = await fetch(`${cleaned}/api/v1/translate/languages`);
+      const latency = Date.now() - start;
+      return {
+        ok: resp.ok,
+        status_code: resp.status,
+        latency_ms: latency,
+        message: resp.ok ? `Custom Server connected (${latency} ms).` : `Server returned HTTP ${resp.status}.`,
+        url: cleaned,
+        checked_at,
+      };
+    } catch {
+      return {
+        ok: false,
+        latency_ms: Date.now() - start,
+        message: 'Could not reach the Custom Server at this URL.',
+        url: cleaned,
+        checked_at,
+      };
+    }
+  },
+
+  enhancePrompt: async (payload: {
+    prompt: string;
+    negative_prompt: string;
+    style_preset: string;
+    manga_color: boolean;
+  }): Promise<PromptEnhanceResult> => {
+    if (useBuiltin() && nativeBackend?.enhancePrompt) {
+      return callNative<PromptEnhanceResult>(() =>
+        nativeBackend.enhancePrompt(
+          JSON.stringify({
+            user_id: activeLocalUserId(),
+            prompt: payload.prompt,
+            negative_prompt: payload.negative_prompt,
+            style_preset: payload.style_preset,
+            manga_color: payload.manga_color,
+          })
+        )
+      );
+    }
+    return {
+      ok: false,
+      enhanced_prompt: '',
+      negative_prompt: payload.negative_prompt,
+      style_tags: [],
+      composition_note: '',
+      error_message: 'Prompt Enhancer runs in Built-in mode on Android with your Gemini, OpenRouter, or Groq key.',
+    };
   },
 };

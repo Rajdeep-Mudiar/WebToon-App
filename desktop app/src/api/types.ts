@@ -172,6 +172,62 @@ export interface LocalModelItem {
   progress: number;
 }
 
+export interface LocalModelProbeResult {
+  models: LocalModelItem[];
+  installed_count: number;
+  total_count: number;
+  sidecar_connected: boolean;
+  environment_label: string;
+  checked_at: string;
+  python_detected?: boolean;
+  ocr_ready: boolean;
+  translation_ready: boolean;
+}
+
+export interface ServerHealthResult {
+  ok: boolean;
+  status_code?: number;
+  latency_ms: number;
+  message: string;
+  url: string;
+  checked_at: string;
+}
+
+export interface PromptEnhanceResult {
+  ok: boolean;
+  enhanced_prompt: string;
+  negative_prompt: string;
+  style_tags: string[];
+  composition_note: string;
+  provider?: string;
+  model?: string;
+  error_message?: string;
+}
+
+export type StudioTab =
+  | 'txt2img'
+  | 'img2img'
+  | 'upscale'
+  | 'inpaint'
+  | 'prompt_enhancer';
+
+export interface StudioArtworkItem {
+  id: string;
+  mode: StudioTab;
+  model: string;
+  prompt: string;
+  negative_prompt: string;
+  aspect_ratio: string;
+  steps: number;
+  cfg_scale: number;
+  batch_count: number;
+  controlnet_enabled: boolean;
+  manga_color_preset: boolean;
+  image_data_url: string;
+  created_at: string;
+  saved_to_library: boolean;
+}
+
 export interface DashboardData {
   summary: {
     total_translated_pages: number;
@@ -201,6 +257,7 @@ export interface DashboardData {
     input_tokens: number;
     output_tokens: number;
     translated_pages: number;
+    last_error?: string | null;
     quota_note: string;
   }>;
   keys: Array<{
@@ -211,10 +268,14 @@ export interface DashboardData {
     status: string;
     priority: number;
     requests_made: number;
+    successful_requests?: number;
+    failed_requests?: number;
+    last_used_at?: string | null;
+    last_error?: string | null;
     cooldown_active: boolean;
     quota_note: string;
   }>;
-  daily_trend: Array<{ day: string; pages: number; cache_hits: number; tokens: number }>;
+  daily_trend: Array<{ day: string; pages: number; cache_hits: number; failed?: number; tokens: number }>;
 }
 
 export interface LanguageOption {

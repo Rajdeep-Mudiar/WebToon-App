@@ -2,15 +2,14 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Compass,
-  HardDrive,
   Home,
-  KeyRound,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
   Sparkles,
 } from 'lucide-react';
 import { api, getToken, setToken } from './api/client';
+import { ConnectionProvider } from './context/ConnectionContext';
 import type { User } from './api/types';
 import { ToastItem, ToastStack } from './components/ui';
 import { UpdateBanner } from './components/UpdateBanner';
@@ -21,10 +20,8 @@ import { ExplorePage } from './pages/ExplorePage';
 import { ComicDetailPage } from './pages/ComicDetailPage';
 import { ReaderPage } from './pages/ReaderPage';
 import { AIStudioPage } from './pages/AIStudioPage';
-import { AISettingsPage } from './pages/AISettingsPage';
 import { GlossaryPage } from './pages/GlossaryPage';
-import { LocalModelsPage } from './pages/LocalModelsPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { SettingsPage, SettingsSection } from './pages/SettingsPage';
 
 type Route =
   | { page: 'home' }
@@ -33,16 +30,32 @@ type Route =
   | { page: 'reader'; chapterId: string; comicId: string; title: string }
   | { page: 'glossary'; comicId: string; title: string }
   | { page: 'ai-studio' }
-  | { page: 'ai-settings' }
-  | { page: 'local-models' }
-  | { page: 'settings' };
+  | { page: 'settings'; section: SettingsSection };
+
+function parseHashRoute(hash: string): Route | null {
+  const h = (hash || '').toLowerCase().replace(/^#/, '');
+  if (!h) return null;
+  if (h === 'ai-keys' || h === '/ai-keys' || h === 'ai-settings' || h === '/ai-settings' || h === 'settings#ai-keys' || h === '/settings#ai-keys') {
+    return { page: 'settings', section: 'ai-keys' };
+  }
+  if (h === 'local-models' || h === '/local-models' || h === 'settings#local-models' || h === '/settings#local-models') {
+    return { page: 'settings', section: 'local-models' };
+  }
+  if (h === 'settings' || h === '/settings' || h === 'settings#general' || h === '/settings#general') {
+    return { page: 'settings', section: 'general' };
+  }
+  if (h === 'ai-studio' || h === '/ai-studio') return { page: 'ai-studio' };
+  if (h === 'explore' || h === '/explore') return { page: 'explore' };
+  if (h === 'home' || h === '/home') return { page: 'home' };
+  return null;
+}
 
 const SIDEBAR_KEY = 'kawaiitoon_sidebar_collapsed';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [booting, setBooting] = useState(true);
-  const [route, setRoute] = useState<Route>({ page: 'home' });
+  const [route, setRoute] = useState<Route>(() => parseHashRoute(window.location.hash) || { page: 'home' });
   const [toast, setToast] = useState<ToastItem | null>(null);
   const [forcedUpdate, setForcedUpdate] = useState<DesktopUpdateResult | null>(null);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -70,6 +83,26 @@ export default function App() {
   }, []);
 
   // Ctrl+B / Cmd+B shortcut to collapse sidebar
+  // Sync legacy /settings#ai-keys & /settings#local-models deep links
+  useEffect(() => {
+    const onHash = () => {
+      const parsed = parseHashRoute(window.location.hash);
+      if (parsed) {
+        setRoute(parsed);
+        if (parsed.page === 'settings') {
+          const canonical =
+            parsed.section === 'general' ? '#settings' : `#settings#${parsed.section}`;
+          if (window.location.hash !== canonical) {
+            window.history.replaceState(null, '', canonical);
+          }
+        }
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    onHash();
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
@@ -80,6 +113,26 @@ export default function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [toggleSidebar]);
+
+  // Sync legacy /settings#ai-keys & /settings#local-models deep links
+  useEffect(() => {
+    const onHash = () => {
+      const parsed = parseHashRoute(window.location.hash);
+      if (parsed) {
+        setRoute(parsed);
+        if (parsed.page === 'settings') {
+          const canonical =
+            parsed.section === 'general' ? '#settings' : `#settings#${parsed.section}`;
+          if (window.location.hash !== canonical) {
+            window.history.replaceState(null, '', canonical);
+          }
+        }
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    onHash();
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   useEffect(() => {
     if (!getToken()) {
@@ -102,10 +155,10 @@ export default function App() {
 
   if (!user) {
     return (
-      <>
+      <ConnectionProvider>
         <AuthPage onAuthed={setUser} notify={notify} />
         <ToastStack toast={toast} />
-      </>
+      </ConnectionProvider>
     );
   }
 
@@ -113,8 +166,6 @@ export default function App() {
     { id: 'home', label: 'Home', icon: Home },
     { id: 'explore', label: 'Explore', icon: Compass },
     { id: 'ai-studio', label: 'AI Studio', icon: Sparkles },
-    { id: 'ai-settings', label: 'AI & Keys', icon: KeyRound },
-    { id: 'local-models', label: 'Local Models', icon: HardDrive },
     { id: 'settings', label: 'Settings', icon: Settings },
   ] as const;
 
@@ -124,11 +175,39 @@ export default function App() {
       : route.page;
 
   const navigate = (page: string, param?: string) => {
-    if (page === 'explore') setRoute({ page: 'explore', genre: param });
-    else setRoute({ page: page as any });
+    const normalized = page.replace(/^\//, '').toLowerCase();
+    if (normalized === 'ai-settings' || normalized === 'ai-keys' || normalized === 'settings#ai-keys') {
+      setRoute({ page: 'settings', section: 'ai-keys' });
+      window.history.replaceState(null, '', '#settings#ai-keys');
+      return;
+    }
+    if (normalized === 'local-models' || normalized === 'settings#local-models') {
+      setRoute({ page: 'settings', section: 'local-models' });
+      window.history.replaceState(null, '', '#settings#local-models');
+      return;
+    }
+    if (normalized === 'settings') {
+      const section: SettingsSection =
+        param === 'ai-keys' || param === 'local-models' ? param : 'general';
+      setRoute({ page: 'settings', section });
+      window.history.replaceState(
+        null,
+        '',
+        section === 'general' ? '#settings' : `#settings#${section}`
+      );
+      return;
+    }
+    if (normalized === 'explore') {
+      setRoute({ page: 'explore', genre: param });
+      window.history.replaceState(null, '', '#explore');
+      return;
+    }
+    setRoute({ page: normalized as any });
+    window.history.replaceState(null, '', `#${normalized}`);
   };
 
   return (
+    <ConnectionProvider>
     <div className="h-screen w-screen flex bg-canvas overflow-hidden">
       {/* Collapsible Pastel Lavender Sidebar */}
       <motion.aside
@@ -205,7 +284,7 @@ export default function App() {
             </button>
           )}
           <button
-            onClick={() => setRoute({ page: 'settings' })}
+            onClick={() => navigate('settings', 'general')}
             className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5 px-2'} py-1.5 rounded-2xl hover:bg-white/20 transition`}
           >
             <img
@@ -269,7 +348,7 @@ export default function App() {
                   chapterId={route.chapterId}
                   comicId={route.comicId}
                   onBack={() => setRoute({ page: 'comic', comicId: route.comicId })}
-                  onOpenAISettings={() => setRoute({ page: 'ai-settings' })}
+                  onOpenAISettings={() => navigate('settings', 'ai-keys')}
                   notify={notify}
                 />
               )}
@@ -281,17 +360,18 @@ export default function App() {
                   notify={notify}
                 />
               )}
-              {route.page === 'ai-studio' && <AIStudioPage onNavigate={navigate} />}
-              {route.page === 'ai-settings' && <AISettingsPage notify={notify} />}
-              {route.page === 'local-models' && <LocalModelsPage notify={notify} />}
+              {route.page === 'ai-studio' && <AIStudioPage onNavigate={navigate} notify={notify} />}
               {route.page === 'settings' && (
                 <SettingsPage
                   user={user}
+                  activeSection={route.section}
+                  onSectionChange={(sec) => navigate('settings', sec)}
                   onUpdateUser={setUser}
                   onSignOut={() => {
                     setToken(null);
                     setUser(null);
                     setRoute({ page: 'home' });
+                    window.history.replaceState(null, '', '#home');
                   }}
                   onFoundUpdate={setForcedUpdate}
                   notify={notify}
@@ -304,5 +384,6 @@ export default function App() {
 
       <ToastStack toast={toast} />
     </div>
+    </ConnectionProvider>
   );
 }

@@ -402,7 +402,7 @@ export const ReaderScreen: React.FC = () => {
                 compact
                 variant="soft"
                 icon="key"
-                onPress={() => navigation.navigate('AISettings')}
+                onPress={() => navigation.navigate('MainTabs', { screen: 'Profile', params: { section: 'ai-keys' } })}
               />
               {currentResult.technical_error ? (
                 <TouchableOpacity
@@ -673,10 +673,10 @@ export const ReaderScreen: React.FC = () => {
                   icon="key"
                   variant="outline"
                   compact
-                  onPress={() => {
-                    setSheetOpen(false);
-                    navigation.navigate('AISettings');
-                  }}
+                    onPress={() => {
+                      setSheetOpen(false);
+                      navigation.navigate('MainTabs', { screen: 'Profile', params: { section: 'ai-keys' } });
+                    }}
                   style={{ flex: 1 }}
                 />
               </View>

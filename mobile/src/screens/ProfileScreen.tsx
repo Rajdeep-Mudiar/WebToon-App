@@ -12,12 +12,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 
 import {
   api,
+  getAllowInsecureHttp,
   getApiBaseUrl,
   getConnectionMode,
+  isLocalHostUrl,
+  setAllowInsecureHttp,
   setApiBaseUrl,
   setConnectionMode,
   toImageSource,
@@ -36,15 +39,32 @@ import {
 } from '../services/updater';
 import { AVATAR_OPTIONS, getAvatarSource } from '../theme/assets';
 import { colors, radius, shadows, spacing } from '../theme/tokens';
+import { AISettingsScreen } from './AISettingsScreen';
+import { LocalModelsScreen } from './LocalModelsScreen';
+
+type SettingsSection = 'general' | 'ai-keys' | 'local-models';
 
 export const ProfileScreen: React.FC = () => {
   const navigation = useNavigation<any>();
+  const route = useRoute<any>();
   const { user, signOut, updateLocalUser } = useAuth();
   const { showToast } = useToast();
+  const [section, setSection] = useState<SettingsSection>(route.params?.section || 'general');
+
+  useEffect(() => {
+    if (route.params?.section) {
+      setSection(route.params.section);
+    }
+  }, [route.params?.section]);
   const [bookmarks, setBookmarks] = useState<Comic[]>([]);
   const [editingServer, setEditingServer] = useState(false);
   const [connMode, setConnMode] = useState<'builtin' | 'remote'>(getConnectionMode());
   const [serverUrl, setServerUrl] = useState(getApiBaseUrl());
+  const [allowHttp, setAllowHttp] = useState(getAllowInsecureHttp());
+  const [serverHealthMsg, setServerHealthMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingHealth, setTestingHealth] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(user?.display_name || '');
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [appVersion, setAppVersion] = useState(CURRENT_APP_VERSION);
@@ -103,20 +123,110 @@ export const ProfileScreen: React.FC = () => {
 
   const saveServer = async () => {
     await setApiBaseUrl(serverUrl);
-    setEditingServer(false);
-    showToast('Backend URL saved.', 'success');
+    setServerHealthMsg(null);
+    showToast('Server URL saved.', 'success');
+  };
+
+  const testHealth = async () => {
+    await setApiBaseUrl(serverUrl);
+    setTestingHealth(true);
+    const res = await api.checkServerHealth(serverUrl);
+    setServerHealthMsg({ ok: res.ok, text: res.message });
+    setTestingHealth(false);
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  const saveDisplayName = async () => {
+    if (!draftName.trim()) return;
+    try {
+      const res = await api.updateProfile({ display_name: draftName.trim() });
+      updateLocalUser(res.user);
+      setEditingName(false);
+      showToast('Display name updated!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not update display name.', 'error');
+    }
   };
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
+      {/* Consolidated Settings Sub-Tabs */}
+      <View style={{ paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: 8 }}>
+        <Text style={[styles.sectionTitle, { fontSize: 22, marginBottom: 8 }]}>Settings</Text>
+        <View style={{ flexDirection: 'row', backgroundColor: colors.surfaceMuted, borderRadius: radius.pill, padding: 4, gap: 4 }}>
+          {(
+            [
+              { id: 'general', label: 'General' },
+              { id: 'ai-keys', label: 'AI & Keys' },
+              { id: 'local-models', label: 'Local Models' },
+            ] as Array<{ id: SettingsSection; label: string }>
+          ).map((t) => {
+            const active = section === t.id;
+            return (
+              <TouchableOpacity
+                key={t.id}
+                onPress={() => setSection(t.id)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 8,
+                  borderRadius: radius.pill,
+                  backgroundColor: active ? colors.white : 'transparent',
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '800', color: active ? colors.primaryDeep : colors.inkMuted }}>
+                  {t.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {section === 'ai-keys' ? (
+        <View style={{ flex: 1, paddingHorizontal: spacing.lg }}>
+          <AISettingsScreen embedded onOpenLocalModels={() => setSection('local-models')} />
+        </View>
+      ) : section === 'local-models' ? (
+        <View style={{ flex: 1, paddingHorizontal: spacing.lg }}>
+          <LocalModelsScreen embedded onOpenGeneral={() => setSection('general')} />
+        </View>
+      ) : (
       <ScrollView contentContainerStyle={styles.scroll}>
         {/* Profile Header Card */}
         <CardSurface style={styles.profileCard}>
           <Image source={getAvatarSource(user?.avatar_key)} style={styles.avatar} />
-          <Text style={styles.name}>{user?.display_name || 'Reader'}</Text>
+          {editingName ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+              <TextInput
+                value={draftName}
+                onChangeText={setDraftName}
+                style={[styles.input, { minWidth: 160, paddingVertical: 6 }]}
+              />
+              <PrimaryButton label="Save" compact onPress={saveDisplayName} />
+            </View>
+          ) : (
+            <TouchableOpacity
+              onPress={() => {
+                setDraftName(user?.display_name || '');
+                setEditingName(true);
+              }}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+            >
+              <Text style={styles.name}>{user?.display_name || 'Reader'}</Text>
+              <Ionicons name="pencil" size={14} color={colors.primary} />
+            </TouchableOpacity>
+          )}
           <Text style={styles.email}>{user?.email}</Text>
-          <View style={styles.rolePill}>
-            <Text style={styles.roleText}>{(user?.role || 'reader').toUpperCase()}</Text>
+          <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+            <View style={styles.rolePill}>
+              <Text style={styles.roleText}>{(user?.role || 'reader').toUpperCase()}</Text>
+            </View>
+            <View style={[styles.rolePill, { backgroundColor: colors.primarySoft }]}>
+              <Text style={[styles.roleText, { color: colors.primaryDeep }]}>
+                {connMode === 'builtin' ? 'LOCAL PROFILE' : 'SERVER ACCOUNT'}
+              </Text>
+            </View>
           </View>
 
           <Text style={styles.avatarLabel}>Choose Chibi Avatar</Text>
@@ -140,7 +250,7 @@ export const ProfileScreen: React.FC = () => {
         <Text style={styles.sectionTitle}>Settings</Text>
         <CardSurface style={{ padding: 0, overflow: 'hidden', marginBottom: spacing.xl }}>
           <TouchableOpacity
-            onPress={() => navigation.navigate('AISettings')}
+            onPress={() => setSection('ai-keys')}
             style={styles.menuRow}
           >
             <View style={[styles.menuIcon, { backgroundColor: colors.primarySoft }]}>
@@ -154,7 +264,7 @@ export const ProfileScreen: React.FC = () => {
           </TouchableOpacity>
 
           <TouchableOpacity
-            onPress={() => navigation.navigate('LocalModels')}
+            onPress={() => setSection('local-models')}
             style={styles.menuRow}
           >
             <View style={[styles.menuIcon, { backgroundColor: colors.skySoft }]}>
@@ -250,9 +360,36 @@ export const ProfileScreen: React.FC = () => {
                   value={serverUrl}
                   onChangeText={setServerUrl}
                   autoCapitalize="none"
+                  placeholder="https://your-kawaiitoon-server.example"
+                  placeholderTextColor={colors.inkSubtle}
                   style={styles.input}
                 />
-                <PrimaryButton label="Save Server URL" compact onPress={saveServer} style={{ marginTop: 10 }} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 10 }}>
+                  <Text style={styles.menuSub}>Allow plain HTTP for remote hosts</Text>
+                  <Switch
+                    value={allowHttp}
+                    onValueChange={async (v) => {
+                      setAllowHttp(v);
+                      await setAllowInsecureHttp(v);
+                    }}
+                    trackColor={{ true: colors.primaryMuted, false: colors.border }}
+                    thumbColor={allowHttp ? colors.primary : colors.white}
+                  />
+                </View>
+                {serverUrl.startsWith('http://') && !isLocalHostUrl(serverUrl) && !allowHttp ? (
+                  <Text style={{ fontSize: 11, color: colors.danger, fontWeight: '700', marginTop: 6 }}>
+                    Plain HTTP to remote servers is blocked until you switch to HTTPS or enable the override above.
+                  </Text>
+                ) : null}
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                  <PrimaryButton label="Save URL" compact variant="soft" onPress={saveServer} style={{ flex: 1 }} />
+                  <PrimaryButton label="Test Health" compact loading={testingHealth} onPress={testHealth} style={{ flex: 1 }} />
+                </View>
+                {serverHealthMsg ? (
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', marginTop: 8, color: serverHealthMsg.ok ? colors.mintDeep : colors.danger }}>
+                    {serverHealthMsg.text}
+                  </Text>
+                ) : null}
               </>
             ) : null}
           </CardSurface>
@@ -287,6 +424,7 @@ export const ProfileScreen: React.FC = () => {
 
         <PrimaryButton label="Sign Out" variant="outline" icon="log-out-outline" onPress={signOut} />
       </ScrollView>
+      )}
     </SafeAreaView>
   );
 };

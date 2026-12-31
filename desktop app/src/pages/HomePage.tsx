@@ -36,7 +36,7 @@ export const HomePage: React.FC<Props> = ({ user, onOpenComic, onNavigate }) => 
           <h1 className="text-3xl font-black text-ink tracking-tight">Discover Comics</h1>
         </div>
         <button
-          onClick={() => onNavigate('ai-settings')}
+          onClick={() => onNavigate('settings', 'ai-keys')}
           className="clay-btn-secondary px-4 py-2 text-xs font-extrabold flex items-center gap-2"
         >
           <KeyRound size={15} />

@@ -3,7 +3,7 @@
  * Falls back gracefully when running in a standard browser preview.
  */
 
-export const DESKTOP_VERSION = '1.0.7';
+export const DESKTOP_VERSION = '1.0.8';
 const AUTO_CHECK_KEY = 'kawaiitoon_desktop_auto_check_updates';
 
 export function isTauriRuntime(): boolean {
