@@ -468,17 +468,20 @@ pub fn local_list_providers(state: State<'_, BackendState>, user_id: String) -> 
 pub fn local_list_provider_models(provider: String) -> Result<Value, String> {
     let models = match provider.as_str() {
         "gemini" => vec![
-            json!({ "id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash", "description": "Fast model ideal for comic dialogue.", "free_tier_note": "Depends on your Google AI Studio account tier.", "is_recommended": true, "is_deprecated": false }),
-            json!({ "id": "gemini-2.0-flash", "display_name": "Gemini 2.0 Flash", "description": "Low-latency Flash model.", "free_tier_note": "Subject to account limits.", "is_recommended": false, "is_deprecated": false }),
-            json!({ "id": "gemini-2.5-flash-lite", "display_name": "Gemini 2.5 Flash-Lite", "description": "Lightweight cost-efficient model.", "free_tier_note": "Subject to account limits.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "auto", "display_name": "Auto (Best Available Flash)", "description": "Automatically detects and uses the newest Flash model available on your key.", "free_tier_note": "Always avoids retired model IDs.", "is_recommended": true, "is_deprecated": false }),
+            json!({ "id": "gemini-3.5-flash", "display_name": "Gemini 3.5 Flash", "description": "Fast multimodal model ideal for comic dialogue.", "free_tier_note": "Depends on your Google AI Studio account tier.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "gemini-3.5-flash-lite", "display_name": "Gemini 3.5 Flash-Lite", "description": "Lightweight cost-efficient multimodal model.", "free_tier_note": "Subject to account limits.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "gemini-2.5-flash", "display_name": "Gemini 2.5 Flash", "description": "Previous Flash model (legacy fallback).", "free_tier_note": "Availability varies by account age.", "is_recommended": false, "is_deprecated": true }),
         ],
         "openrouter" => vec![
-            json!({ "id": "google/gemini-2.0-flash-exp:free", "display_name": "Gemini 2.0 Flash (Free Route)", "description": "Free route via OpenRouter when available.", "free_tier_note": "Availability varies.", "is_recommended": true, "is_deprecated": false }),
-            json!({ "id": "meta-llama/llama-3.3-70b-instruct:free", "display_name": "Llama 3.3 70B Instruct (Free)", "description": "Strong multilingual dialogue model.", "free_tier_note": "Free-tier rate limits apply.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "openrouter/free", "display_name": "OpenRouter Free Auto-Router", "description": "Automatically routes to an available free model (including vision).", "free_tier_note": "Recommended — adapts automatically as free models change.", "is_recommended": true, "is_deprecated": false }),
+            json!({ "id": "nvidia/nemotron-3.5-super-vl:free", "display_name": "Nemotron 3.5 Super VL (Free)", "description": "Strong open multimodal vision model via OpenRouter.", "free_tier_note": "Free-tier rate limits apply.", "is_recommended": false, "is_deprecated": false }),
         ],
         _ => vec![
-            json!({ "id": "llama-3.3-70b-versatile", "display_name": "Llama 3.3 70B Versatile", "description": "High-quality fast model on Groq.", "free_tier_note": "Depends on your Groq organization tier.", "is_recommended": true, "is_deprecated": false }),
-            json!({ "id": "llama-3.1-8b-instant", "display_name": "Llama 3.1 8B Instant", "description": "Ultra-fast compact model.", "free_tier_note": "Depends on your Groq organization tier.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "auto", "display_name": "Auto (Best Live Groq Model)", "description": "Checks your Groq account live and picks an active vision or text model.", "free_tier_note": "Automatically skips deprecated models.", "is_recommended": true, "is_deprecated": false }),
+            json!({ "id": "qwen/qwen3.8-27b", "display_name": "Qwen 3.8 27B (Vision)", "description": "Multimodal model supporting text and comic page images.", "free_tier_note": "Depends on your Groq organization tier.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "meta-llama/llama-4-maverick-17b-128e-instruct", "display_name": "Llama 4 Maverick (Vision)", "description": "Large MoE multimodal vision model on Groq.", "free_tier_note": "Depends on your Groq organization tier.", "is_recommended": false, "is_deprecated": false }),
+            json!({ "id": "llama-3.3-70b-versatile", "display_name": "Llama 3.3 70B Versatile (Text)", "description": "Fast text-only model for bundled sample bubbles.", "free_tier_note": "Depends on your Groq organization tier.", "is_recommended": false, "is_deprecated": false }),
         ],
     };
     Ok(json!({ "provider": provider, "models": models }))
@@ -778,6 +781,171 @@ fn extract_json_object(raw: &str) -> &str {
     s
 }
 
+async fn discover_gemini_flash_models(client: &reqwest::Client, api_key: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let resp = client
+        .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+        .header("x-goog-api-key", api_key)
+        .send()
+        .await;
+    if let Ok(r) = resp {
+        if r.status().is_success() {
+            if let Ok(data) = r.json::<Value>().await {
+                if let Some(arr) = data["models"].as_array() {
+                    for m in arr {
+                        let methods = m["supportedGenerationMethods"].as_array();
+                        let can_gen = methods
+                            .map(|ms| ms.iter().any(|x| x.as_str() == Some("generateContent")))
+                            .unwrap_or(false);
+                        if !can_gen {
+                            continue;
+                        }
+                        let raw_name = m["name"].as_str().unwrap_or("");
+                        let id = raw_name.strip_prefix("models/").unwrap_or(raw_name);
+                        let lower = id.to_lowercase();
+                        if !lower.starts_with("gemini-") || !lower.contains("flash") {
+                            continue;
+                        }
+                        if lower.contains("tts")
+                            || lower.contains("image")
+                            || lower.contains("audio")
+                            || lower.contains("live")
+                            || lower.contains("embedding")
+                            || lower.contains("2.0-flash")
+                            || lower.contains("1.5-")
+                            || lower.contains("1.0-")
+                            || lower.contains("thinking")
+                        {
+                            continue;
+                        }
+                        found.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    // Sort newest flash models first, preferring stable over preview and non-lite over lite
+    found.sort_by(|a, b| {
+        let score = |s: &str| -> (i32, i32, i32, String) {
+            let l = s.to_lowercase();
+            let gen = if l.contains("gemini-4") {
+                40
+            } else if l.contains("gemini-3.8") {
+                38
+            } else if l.contains("gemini-3.5") {
+                35
+            } else if l.contains("gemini-3.") {
+                32
+            } else if l.contains("gemini-2.5") {
+                25
+            } else {
+                10
+            };
+            let stable = if l.contains("preview") || l.contains("exp") { 0 } else { 1 };
+            let full = if l.contains("lite") { 0 } else { 1 };
+            (gen, stable, full, s.to_string())
+        };
+        score(b).cmp(&score(a))
+    });
+    found.dedup();
+    if found.is_empty() {
+        found = vec![
+            "gemini-3.5-flash".into(),
+            "gemini-3.5-flash-lite".into(),
+            "gemini-2.5-flash".into(),
+        ];
+    }
+    found
+}
+
+async fn discover_groq_models(client: &reqwest::Client, api_key: &str, vision: bool) -> Vec<String> {
+    let mut live_ids = Vec::new();
+    let resp = client
+        .get("https://api.groq.com/openai/v1/models")
+        .bearer_auth(api_key)
+        .send()
+        .await;
+    if let Ok(r) = resp {
+        if r.status().is_success() {
+            if let Ok(data) = r.json::<Value>().await {
+                if let Some(arr) = data["data"].as_array() {
+                    for m in arr {
+                        let active = m["active"].as_bool().unwrap_or(true);
+                        if !active {
+                            continue;
+                        }
+                        if let Some(id) = m["id"].as_str() {
+                            live_ids.push(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut ordered = Vec::new();
+    if vision {
+        let preferred = [
+            "qwen/qwen3.8-27b",
+            "meta-llama/llama-4-maverick-17b-128e-instruct",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "meta-models/muse-spark-open",
+        ];
+        for p in preferred {
+            if live_ids.iter().any(|x| x == p) {
+                ordered.push(p.to_string());
+            }
+        }
+        for id in &live_ids {
+            let l = id.to_lowercase();
+            if !ordered.contains(id)
+                && (l.contains("vision")
+                    || l.contains("-vl")
+                    || l.contains("maverick")
+                    || l.contains("scout")
+                    || l.contains("qwen3.8")
+                    || l.contains("muse-spark"))
+            {
+                ordered.push(id.clone());
+            }
+        }
+        // Only fall back to hardcoded defaults if /models call failed completely
+        if live_ids.is_empty() {
+            ordered = vec![
+                "qwen/qwen3.8-27b".into(),
+                "meta-llama/llama-4-maverick-17b-128e-instruct".into(),
+            ];
+        }
+    } else {
+        let preferred = [
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
+            "qwen/qwen3.8-27b",
+            "llama-3.1-8b-instant",
+        ];
+        for p in preferred {
+            if live_ids.iter().any(|x| x == p) {
+                ordered.push(p.to_string());
+            }
+        }
+        for id in &live_ids {
+            let l = id.to_lowercase();
+            if !ordered.contains(id)
+                && !l.contains("whisper")
+                && !l.contains("tts")
+                && !l.contains("guard")
+                && !l.contains("prompt-guard")
+                && !l.contains("orpheus")
+            {
+                ordered.push(id.clone());
+            }
+        }
+        if ordered.is_empty() {
+            ordered = vec!["llama-3.3-70b-versatile".into(), "llama-3.1-8b-instant".into()];
+        }
+    }
+    ordered
+}
+
 async fn call_provider_translate(
     provider: &str,
     api_key: &str,
@@ -804,66 +972,132 @@ async fn call_provider_translate(
 
     let (raw_text, in_tok, out_tok, used_model) = match provider {
         "gemini" => {
-            let m = if model.is_empty() || model == "auto" { "gemini-2.5-flash" } else { model };
-            let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent", m);
-            let resp = client
-                .post(&url)
-                .header("x-goog-api-key", api_key)
-                .json(&json!({
-                    "systemInstruction": { "parts": [{ "text": sys }] },
-                    "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
-                    "generationConfig": { "temperature": 0.35, "responseMimeType": "application/json" }
-                }))
-                .send()
-                .await
-                .map_err(|_| (None, "Could not reach Google Gemini.".to_string()))?;
-            let status = resp.status().as_u16();
-            if !resp.status().is_success() {
-                return Err((Some(status), format!("Gemini returned status {}.", status)));
+            let mut candidates = Vec::new();
+            let wants_custom = !model.is_empty() && model != "auto" && model != "gemini-2.0-flash";
+            if wants_custom {
+                candidates.push(model.to_string());
             }
-            let data: Value = resp.json().await.map_err(|_| (Some(status), "Invalid Gemini response.".into()))?;
-            let text = data["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let it = data["usageMetadata"]["promptTokenCount"].as_i64().unwrap_or(0);
-            let ot = data["usageMetadata"]["candidatesTokenCount"].as_i64().unwrap_or(0);
-            (text, it, ot, m.to_string())
+            for m in discover_gemini_flash_models(&client, api_key).await {
+                if !candidates.contains(&m) {
+                    candidates.push(m);
+                }
+            }
+            candidates.truncate(3);
+
+            let mut last_err = (Some(404), "No available Google Gemini Flash model found for this key.".to_string());
+            let mut ok_res = None;
+            for m in candidates {
+                let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent", m);
+                let resp = client
+                    .post(&url)
+                    .header("x-goog-api-key", api_key)
+                    .json(&json!({
+                        "systemInstruction": { "parts": [{ "text": sys }] },
+                        "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
+                        "generationConfig": { "temperature": 0.35, "responseMimeType": "application/json" }
+                    }))
+                    .send()
+                    .await;
+                let resp = match resp {
+                    Ok(r) => r,
+                    Err(_) => {
+                        last_err = (None, "Could not reach Google Gemini.".to_string());
+                        break;
+                    }
+                };
+                let status = resp.status().as_u16();
+                if !resp.status().is_success() {
+                    let body = resp.text().await.unwrap_or_default();
+                    last_err = (Some(status), friendly_provider_status(provider, status, &body));
+                    if status == 404 {
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+                let data: Value = resp.json().await.map_err(|_| (Some(status), "Invalid Gemini response.".into()))?;
+                let text = data["candidates"][0]["content"]["parts"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let it = data["usageMetadata"]["promptTokenCount"].as_i64().unwrap_or(0);
+                let ot = data["usageMetadata"]["candidatesTokenCount"].as_i64().unwrap_or(0);
+                ok_res = Some((text, it, ot, m));
+                break;
+            }
+            ok_res.ok_or(last_err)?
         }
         "openrouter" | "groq" => {
-            let (url, default_m) = if provider == "openrouter" {
-                ("https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.0-flash-exp:free")
+            let url = if provider == "openrouter" {
+                "https://openrouter.ai/api/v1/chat/completions"
             } else {
-                ("https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile")
+                "https://api.groq.com/openai/v1/chat/completions"
             };
-            let m = if model.is_empty() || model == "auto" { default_m } else { model };
-            let resp = client
-                .post(url)
-                .bearer_auth(api_key)
-                .json(&json!({
-                    "model": m,
-                    "temperature": 0.35,
-                    "response_format": { "type": "json_object" },
-                    "messages": [
-                        { "role": "system", "content": sys },
-                        { "role": "user", "content": user_prompt }
-                    ]
-                }))
-                .send()
-                .await
-                .map_err(|_| (None, format!("Could not reach {}.", provider)))?;
-            let status = resp.status().as_u16();
-            if !resp.status().is_success() {
-                return Err((Some(status), format!("{} returned status {}.", provider, status)));
+            let mut candidates = Vec::new();
+            if provider == "openrouter" {
+                if !model.is_empty() && model != "auto" && model != "google/gemini-2.0-flash-exp:free" {
+                    candidates.push(model.to_string());
+                }
+                for fallback in ["openrouter/free", "nvidia/nemotron-3.5-super-vl:free"] {
+                    if !candidates.iter().any(|x| x == fallback) {
+                        candidates.push(fallback.to_string());
+                    }
+                }
+            } else {
+                if !model.is_empty() && model != "auto" {
+                    candidates.push(model.to_string());
+                }
+                for m in discover_groq_models(&client, api_key, false).await {
+                    if !candidates.contains(&m) {
+                        candidates.push(m);
+                    }
+                }
             }
-            let data: Value = resp.json().await.map_err(|_| (Some(status), "Invalid provider response.".into()))?;
-            let text = data["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let it = data["usage"]["prompt_tokens"].as_i64().unwrap_or(0);
-            let ot = data["usage"]["completion_tokens"].as_i64().unwrap_or(0);
-            (text, it, ot, m.to_string())
+            candidates.truncate(3);
+
+            let mut last_err = (Some(404), format!("No available {} model found.", provider));
+            let mut ok_res = None;
+            for m in candidates {
+                let resp = client
+                    .post(url)
+                    .bearer_auth(api_key)
+                    .json(&json!({
+                        "model": m,
+                        "temperature": 0.35,
+                        "response_format": { "type": "json_object" },
+                        "messages": [
+                            { "role": "system", "content": sys },
+                            { "role": "user", "content": user_prompt }
+                        ]
+                    }))
+                    .send()
+                    .await;
+                let resp = match resp {
+                    Ok(r) => r,
+                    Err(_) => {
+                        last_err = (None, format!("Could not reach {}.", provider));
+                        break;
+                    }
+                };
+                let status = resp.status().as_u16();
+                if !resp.status().is_success() {
+                    let body = resp.text().await.unwrap_or_default();
+                    last_err = (Some(status), friendly_provider_status(provider, status, &body));
+                    if status == 404 || status == 400 {
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+                let data: Value = resp.json().await.map_err(|_| (Some(status), "Invalid provider response.".into()))?;
+                let text = data["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let it = data["usage"]["prompt_tokens"].as_i64().unwrap_or(0);
+                let ot = data["usage"]["completion_tokens"].as_i64().unwrap_or(0);
+                ok_res = Some((text, it, ot, m));
+                break;
+            }
+            ok_res.ok_or(last_err)?
         }
         _ => return Err((Some(400), format!("Unsupported provider: {}", provider))),
     };
@@ -1003,102 +1237,183 @@ async fn call_provider_vision_translate(
 
     let (raw_text, in_tok, out_tok, used_model) = match provider {
         "gemini" => {
-            let m = if model.is_empty() || model == "auto" {
-                "gemini-2.5-flash"
-            } else {
-                model
-            };
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-                m
-            );
-            let resp = client
-                .post(&url)
-                .header("x-goog-api-key", api_key)
-                .json(&json!({
-                    "systemInstruction": { "parts": [{ "text": sys }] },
-                    "contents": [{
-                        "role": "user",
-                        "parts": [
-                            { "text": format!("Detect every speech bubble on this comic page and translate it into {}. Return only the JSON object.", target_name) },
-                            { "inline_data": { "mime_type": image_mime, "data": image_b64 } }
-                        ]
-                    }],
-                    "generationConfig": { "temperature": 0.25, "responseMimeType": "application/json" }
-                }))
-                .send()
-                .await
-                .map_err(|_| (None, "Could not reach Google Gemini.".to_string()))?;
-            let status = resp.status().as_u16();
-            if !resp.status().is_success() {
-                let err_body = resp.text().await.unwrap_or_default();
-                return Err((Some(status), friendly_provider_status(provider, status, &err_body)));
+            let mut candidates = Vec::new();
+            let wants_custom = !model.is_empty() && model != "auto" && model != "gemini-2.0-flash";
+            if wants_custom {
+                candidates.push(model.to_string());
             }
-            let data: Value = resp
-                .json()
-                .await
-                .map_err(|_| (Some(status), "Invalid Gemini response.".into()))?;
-            let text = data["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let it = data["usageMetadata"]["promptTokenCount"].as_i64().unwrap_or(0);
-            let ot = data["usageMetadata"]["candidatesTokenCount"].as_i64().unwrap_or(0);
-            (text, it, ot, m.to_string())
+            for m in discover_gemini_flash_models(&client, api_key).await {
+                if !candidates.contains(&m) {
+                    candidates.push(m);
+                }
+            }
+            candidates.truncate(3);
+
+            let mut last_err = (Some(404), "No available Google Gemini Flash model found for this key.".to_string());
+            let mut ok_res = None;
+            for m in candidates {
+                let url = format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+                    m
+                );
+                let resp = client
+                    .post(&url)
+                    .header("x-goog-api-key", api_key)
+                    .json(&json!({
+                        "systemInstruction": { "parts": [{ "text": sys }] },
+                        "contents": [{
+                            "role": "user",
+                            "parts": [
+                                { "text": format!("Detect every speech bubble on this comic page and translate it into {}. Return only the JSON object.", target_name) },
+                                { "inline_data": { "mime_type": image_mime, "data": image_b64 } }
+                            ]
+                        }],
+                        "generationConfig": { "temperature": 0.25, "responseMimeType": "application/json" }
+                    }))
+                    .send()
+                    .await;
+                let resp = match resp {
+                    Ok(r) => r,
+                    Err(_) => {
+                        last_err = (None, "Could not reach Google Gemini.".to_string());
+                        break;
+                    }
+                };
+                let status = resp.status().as_u16();
+                if !resp.status().is_success() {
+                    let err_body = resp.text().await.unwrap_or_default();
+                    last_err = (Some(status), friendly_provider_status(provider, status, &err_body));
+                    if status == 404 {
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+                let data: Value = resp
+                    .json()
+                    .await
+                    .map_err(|_| (Some(status), "Invalid Gemini response.".into()))?;
+                let text = data["candidates"][0]["content"]["parts"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                let it = data["usageMetadata"]["promptTokenCount"].as_i64().unwrap_or(0);
+                let ot = data["usageMetadata"]["candidatesTokenCount"].as_i64().unwrap_or(0);
+                ok_res = Some((text, it, ot, m));
+                break;
+            }
+            ok_res.ok_or(last_err)?
         }
         "openrouter" | "groq" => {
-            let (url, default_m) = if provider == "openrouter" {
-                ("https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.0-flash-exp:free")
+            let url = if provider == "openrouter" {
+                "https://openrouter.ai/api/v1/chat/completions"
             } else {
-                ("https://api.groq.com/openai/v1/chat/completions", "meta-llama/llama-4-scout-17b-16e-instruct")
+                "https://api.groq.com/openai/v1/chat/completions"
             };
-            let m = if model.is_empty()
-                || model == "auto"
-                || (provider == "groq" && !model.contains("llama-4") && !model.contains("vision"))
-                || (provider == "openrouter" && model.contains("llama-3.3-70b-instruct"))
-            {
-                default_m
+            let mut candidates = Vec::new();
+            if provider == "openrouter" {
+                if !model.is_empty()
+                    && model != "auto"
+                    && model != "google/gemini-2.0-flash-exp:free"
+                    && !model.contains("llama-3.3-70b-instruct")
+                {
+                    candidates.push(model.to_string());
+                }
+                for fallback in ["openrouter/free", "nvidia/nemotron-3.5-super-vl:free"] {
+                    if !candidates.iter().any(|x| x == fallback) {
+                        candidates.push(fallback.to_string());
+                    }
+                }
             } else {
-                model
-            };
-            let data_url = format!("data:{};base64,{}", image_mime, image_b64);
-            let resp = client
-                .post(url)
-                .bearer_auth(api_key)
-                .json(&json!({
-                    "model": m,
-                    "temperature": 0.25,
-                    "response_format": { "type": "json_object" },
-                    "messages": [
-                        { "role": "system", "content": sys },
-                        {
-                            "role": "user",
-                            "content": [
-                                { "type": "text", "text": format!("Detect every speech bubble on this comic page and translate it into {}. Return only the JSON object.", target_name) },
-                                { "type": "image_url", "image_url": { "url": data_url } }
-                            ]
-                        }
-                    ]
-                }))
-                .send()
-                .await
-                .map_err(|_| (None, format!("Could not reach {}.", provider)))?;
-            let status = resp.status().as_u16();
-            if !resp.status().is_success() {
-                let err_body = resp.text().await.unwrap_or_default();
-                return Err((Some(status), friendly_provider_status(provider, status, &err_body)));
+                let lower_m = model.to_lowercase();
+                if !model.is_empty()
+                    && model != "auto"
+                    && (lower_m.contains("vision")
+                        || lower_m.contains("-vl")
+                        || lower_m.contains("maverick")
+                        || lower_m.contains("scout")
+                        || lower_m.contains("qwen3.8")
+                        || lower_m.contains("muse-spark"))
+                {
+                    candidates.push(model.to_string());
+                }
+                for m in discover_groq_models(&client, api_key, true).await {
+                    if !candidates.contains(&m) {
+                        candidates.push(m);
+                    }
+                }
+                if candidates.is_empty() {
+                    return Err((
+                        Some(400),
+                        "No image-reading model is currently available on your Groq account. Add a free Google Gemini or OpenRouter key in AI & Keys to translate online comic pages.".into(),
+                    ));
+                }
             }
-            let data: Value = resp
-                .json()
-                .await
-                .map_err(|_| (Some(status), "Invalid provider response.".into()))?;
-            let text = data["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let it = data["usage"]["prompt_tokens"].as_i64().unwrap_or(0);
-            let ot = data["usage"]["completion_tokens"].as_i64().unwrap_or(0);
-            (text, it, ot, m.to_string())
+            candidates.truncate(3);
+
+            let data_url = format!("data:{};base64,{}", image_mime, image_b64);
+            let mut last_err = (Some(404), format!("No available {} vision model found.", provider));
+            let mut ok_res = None;
+            for m in candidates {
+                for use_json_format in [true, false] {
+                    let mut payload = json!({
+                        "model": m,
+                        "temperature": 0.25,
+                        "messages": [
+                            { "role": "system", "content": sys },
+                            {
+                                "role": "user",
+                                "content": [
+                                    { "type": "text", "text": format!("Detect every speech bubble on this comic page and translate it into {}. Return only the JSON object.", target_name) },
+                                    { "type": "image_url", "image_url": { "url": data_url } }
+                                ]
+                            }
+                        ]
+                    });
+                    if use_json_format {
+                        payload["response_format"] = json!({ "type": "json_object" });
+                    }
+                    let resp = client.post(url).bearer_auth(api_key).json(&payload).send().await;
+                    let resp = match resp {
+                        Ok(r) => r,
+                        Err(_) => {
+                            last_err = (None, format!("Could not reach {}.", provider));
+                            break;
+                        }
+                    };
+                    let status = resp.status().as_u16();
+                    if !resp.status().is_success() {
+                        let err_body = resp.text().await.unwrap_or_default();
+                        let lower_err = err_body.to_lowercase();
+                        last_err = (Some(status), friendly_provider_status(provider, status, &err_body));
+                        if status == 400
+                            && use_json_format
+                            && (lower_err.contains("response_format") || lower_err.contains("json_object"))
+                        {
+                            continue;
+                        }
+                        if status == 404 || status == 400 {
+                            break;
+                        }
+                        return Err(last_err);
+                    }
+                    let data: Value = resp
+                        .json()
+                        .await
+                        .map_err(|_| (Some(status), "Invalid provider response.".into()))?;
+                    let text = data["choices"][0]["message"]["content"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let it = data["usage"]["prompt_tokens"].as_i64().unwrap_or(0);
+                    let ot = data["usage"]["completion_tokens"].as_i64().unwrap_or(0);
+                    ok_res = Some((text, it, ot, m.clone()));
+                    break;
+                }
+                if ok_res.is_some() {
+                    break;
+                }
+            }
+            ok_res.ok_or(last_err)?
         }
         _ => return Err((Some(400), format!("Unsupported provider: {}", provider))),
     };

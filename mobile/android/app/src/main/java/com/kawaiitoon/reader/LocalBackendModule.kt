@@ -377,17 +377,20 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
         val models = JSONArray()
         when (provider.lowercase(Locale.US)) {
             "gemini" -> {
-                models.put(JSONObject().put("id", "gemini-2.5-flash").put("display_name", "Gemini 2.5 Flash").put("description", "Fast model ideal for comic dialogue.").put("free_tier_note", "Depends on your Google AI Studio tier.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
-                models.put(JSONObject().put("id", "gemini-2.0-flash").put("display_name", "Gemini 2.0 Flash").put("description", "Low-latency Flash model.").put("free_tier_note", "Subject to account limits.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
-                models.put(JSONObject().put("id", "gemini-2.5-flash-lite").put("display_name", "Gemini 2.5 Flash-Lite").put("description", "Lightweight cost-efficient model.").put("free_tier_note", "Subject to account limits.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "auto").put("display_name", "Auto (Best Available Flash)").put("description", "Automatically detects the newest Flash model available on your key.").put("free_tier_note", "Always avoids retired model IDs.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "gemini-3.5-flash").put("display_name", "Gemini 3.5 Flash").put("description", "Fast multimodal model ideal for comic dialogue.").put("free_tier_note", "Depends on your Google AI Studio tier.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "gemini-3.5-flash-lite").put("display_name", "Gemini 3.5 Flash-Lite").put("description", "Lightweight cost-efficient multimodal model.").put("free_tier_note", "Subject to account limits.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "gemini-2.5-flash").put("display_name", "Gemini 2.5 Flash").put("description", "Previous Flash model (legacy fallback).").put("free_tier_note", "Availability varies by account age.").put("is_recommended", false).put("is_deprecated", true).put("supports_vision", true).put("supports_json", true))
             }
             "openrouter" -> {
-                models.put(JSONObject().put("id", "google/gemini-2.0-flash-exp:free").put("display_name", "Gemini 2.0 Flash (Free)").put("description", "Free route via OpenRouter when available.").put("free_tier_note", "Availability varies.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
-                models.put(JSONObject().put("id", "meta-llama/llama-3.3-70b-instruct:free").put("display_name", "Llama 3.3 70B Instruct (Free)").put("description", "Strong multilingual dialogue model.").put("free_tier_note", "Rate limits apply.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", false).put("supports_json", true))
+                models.put(JSONObject().put("id", "openrouter/free").put("display_name", "OpenRouter Free Auto-Router").put("description", "Automatically picks an available free model (including vision).").put("free_tier_note", "Recommended — adapts automatically.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "nvidia/nemotron-3.5-super-vl:free").put("display_name", "Nemotron 3.5 Super VL (Free)").put("description", "Strong open multimodal vision model via OpenRouter.").put("free_tier_note", "Rate limits apply.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
             }
             else -> {
-                models.put(JSONObject().put("id", "llama-3.3-70b-versatile").put("display_name", "Llama 3.3 70B Versatile").put("description", "High-quality fast model on Groq.").put("free_tier_note", "Depends on your Groq tier.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", false).put("supports_json", true))
-                models.put(JSONObject().put("id", "llama-3.1-8b-instant").put("display_name", "Llama 3.1 8B Instant").put("description", "Ultra-fast compact model.").put("free_tier_note", "Depends on your Groq tier.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", false).put("supports_json", true))
+                models.put(JSONObject().put("id", "auto").put("display_name", "Auto (Best Live Groq Model)").put("description", "Checks your Groq account live and picks an active vision or text model.").put("free_tier_note", "Automatically skips deprecated models.").put("is_recommended", true).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "qwen/qwen3.8-27b").put("display_name", "Qwen 3.8 27B (Vision)").put("description", "Multimodal model supporting text and comic page images.").put("free_tier_note", "Depends on your Groq tier.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "meta-llama/llama-4-maverick-17b-128e-instruct").put("display_name", "Llama 4 Maverick (Vision)").put("description", "Large MoE multimodal vision model on Groq.").put("free_tier_note", "Depends on your Groq tier.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", true).put("supports_json", true))
+                models.put(JSONObject().put("id", "llama-3.3-70b-versatile").put("display_name", "Llama 3.3 70B Versatile (Text)").put("description", "Fast text-only model for bundled sample bubbles.").put("free_tier_note", "Depends on your Groq tier.").put("is_recommended", false).put("is_deprecated", false).put("supports_vision", false).put("supports_json", true))
             }
         }
         promise.resolve(JSONObject().put("provider", provider).put("models", models).toString())
@@ -687,6 +690,123 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
         return if (start >= 0 && end > start) s.substring(start, end + 1) else s
     }
 
+    private fun discoverGeminiFlashModels(apiKey: String): List<String> {
+        val found = mutableListOf<String>()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12000
+                readTimeout = 15000
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+            if (conn.responseCode in 200..299) {
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).readText()
+                val arr = JSONObject(body).optJSONArray("models") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    val methods = m.optJSONArray("supportedGenerationMethods") ?: JSONArray()
+                    var canGen = false
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "generateContent") {
+                            canGen = true
+                            break
+                        }
+                    }
+                    if (!canGen) continue
+                    val id = m.optString("name").removePrefix("models/")
+                    val l = id.lowercase(Locale.US)
+                    if (!l.startsWith("gemini-") || !l.contains("flash")) continue
+                    if (l.contains("tts") || l.contains("image") || l.contains("audio") || l.contains("live")
+                        || l.contains("embedding") || l.contains("2.0-flash") || l.contains("1.5-") || l.contains("1.0-") || l.contains("thinking")
+                    ) continue
+                    found.add(id)
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
+        }
+        val sorted = found.distinct().sortedByDescending { s ->
+            val l = s.lowercase(Locale.US)
+            val gen = when {
+                l.contains("gemini-4") -> 40
+                l.contains("gemini-3.8") -> 38
+                l.contains("gemini-3.5") -> 35
+                l.contains("gemini-3.") -> 32
+                l.contains("gemini-2.5") -> 25
+                else -> 10
+            }
+            val stable = if (l.contains("preview") || l.contains("exp")) 0 else 1
+            val full = if (l.contains("lite")) 0 else 1
+            gen * 100 + stable * 10 + full
+        }
+        return if (sorted.isEmpty()) listOf("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash") else sorted
+    }
+
+    private fun discoverGroqModels(apiKey: String, vision: Boolean): List<String> {
+        val liveIds = mutableListOf<String>()
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("https://api.groq.com/openai/v1/models").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12000
+                readTimeout = 15000
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            if (conn.responseCode in 200..299) {
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).readText()
+                val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    if (!m.optBoolean("active", true)) continue
+                    val id = m.optString("id")
+                    if (id.isNotBlank()) liveIds.add(id)
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            conn?.disconnect()
+        }
+        val ordered = mutableListOf<String>()
+        if (vision) {
+            listOf(
+                "qwen/qwen3.8-27b",
+                "meta-llama/llama-4-maverick-17b-128e-instruct",
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "meta-models/muse-spark-open"
+            ).forEach { if (liveIds.contains(it)) ordered.add(it) }
+            liveIds.forEach { id ->
+                val l = id.lowercase(Locale.US)
+                if (!ordered.contains(id) && (l.contains("vision") || l.contains("-vl") || l.contains("maverick") || l.contains("scout") || l.contains("qwen3.8") || l.contains("muse-spark"))) {
+                    ordered.add(id)
+                }
+            }
+            if (liveIds.isEmpty()) {
+                ordered.add("qwen/qwen3.8-27b")
+                ordered.add("meta-llama/llama-4-maverick-17b-128e-instruct")
+            }
+        } else {
+            listOf(
+                "llama-3.3-70b-versatile",
+                "openai/gpt-oss-120b",
+                "qwen/qwen3.8-27b",
+                "llama-3.1-8b-instant"
+            ).forEach { if (liveIds.contains(it)) ordered.add(it) }
+            liveIds.forEach { id ->
+                val l = id.lowercase(Locale.US)
+                if (!ordered.contains(id) && !l.contains("whisper") && !l.contains("tts") && !l.contains("guard") && !l.contains("orpheus")) {
+                    ordered.add(id)
+                }
+            }
+            if (ordered.isEmpty()) {
+                ordered.add("llama-3.3-70b-versatile")
+                ordered.add("llama-3.1-8b-instant")
+            }
+        }
+        return ordered
+    }
+
     private fun callProviderTranslate(
         provider: String,
         apiKey: String,
@@ -702,91 +822,113 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
             put("glossary", glossary)
         }.toString()
 
-        var conn: HttpURLConnection? = null
-        try {
-            val usedModel: String
-            val bodyJson: JSONObject
-            val urlStr: String
-            if (provider == "gemini") {
-                usedModel = if (model.isBlank() || model == "auto") "gemini-2.5-flash" else model
-                urlStr = "https://generativelanguage.googleapis.com/v1beta/models/$usedModel:generateContent"
-                bodyJson = JSONObject().apply {
-                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
-                    put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText)))))
-                    put("generationConfig", JSONObject().put("temperature", 0.35).put("responseMimeType", "application/json"))
+        val candidates = mutableListOf<String>()
+        when (provider) {
+            "gemini" -> {
+                if (model.isNotBlank() && model != "auto" && model != "gemini-2.0-flash") candidates.add(model)
+                discoverGeminiFlashModels(apiKey).forEach { if (!candidates.contains(it)) candidates.add(it) }
+            }
+            "openrouter" -> {
+                if (model.isNotBlank() && model != "auto" && model != "google/gemini-2.0-flash-exp:free") candidates.add(model)
+                listOf("openrouter/free", "nvidia/nemotron-3.5-super-vl:free").forEach { if (!candidates.contains(it)) candidates.add(it) }
+            }
+            else -> {
+                if (model.isNotBlank() && model != "auto") candidates.add(model)
+                discoverGroqModels(apiKey, false).forEach { if (!candidates.contains(it)) candidates.add(it) }
+            }
+        }
+        val tryList = candidates.take(3)
+        var lastEx: Exception = ProviderHttpException(404, "No available $provider model found.")
+
+        for (usedModel in tryList) {
+            var conn: HttpURLConnection? = null
+            try {
+                val urlStr = when (provider) {
+                    "gemini" -> "https://generativelanguage.googleapis.com/v1beta/models/$usedModel:generateContent"
+                    "openrouter" -> "https://openrouter.ai/api/v1/chat/completions"
+                    else -> "https://api.groq.com/openai/v1/chat/completions"
                 }
-            } else {
-                val defaultM = if (provider == "openrouter") "google/gemini-2.0-flash-exp:free" else "llama-3.3-70b-versatile"
-                usedModel = if (model.isBlank() || model == "auto") defaultM else model
-                urlStr = if (provider == "openrouter") "https://openrouter.ai/api/v1/chat/completions" else "https://api.groq.com/openai/v1/chat/completions"
-                bodyJson = JSONObject().apply {
-                    put("model", usedModel)
-                    put("temperature", 0.35)
-                    put("response_format", JSONObject().put("type", "json_object"))
-                    put("messages", JSONArray().apply {
-                        put(JSONObject().put("role", "system").put("content", sys))
-                        put(JSONObject().put("role", "user").put("content", userText))
-                    })
-                }
-            }
-
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 20000
-                readTimeout = 30000
-                setRequestProperty("Content-Type", "application/json")
-                if (provider == "gemini") setRequestProperty("x-goog-api-key", apiKey)
-                else setRequestProperty("Authorization", "Bearer $apiKey")
-            }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson.toString()) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val respText = if (stream != null) BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
-            if (code !in 200..299) throw ProviderHttpException(code, "$provider returned status $code.")
-
-            val data = JSONObject(respText)
-            val rawOut: String
-            val tokens: Int
-            if (provider == "gemini") {
-                rawOut = data.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).optString("text")
-                val u = data.optJSONObject("usageMetadata")
-                tokens = (u?.optInt("promptTokenCount") ?: 0) + (u?.optInt("candidatesTokenCount") ?: 0)
-            } else {
-                rawOut = data.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
-                val u = data.optJSONObject("usage")
-                tokens = (u?.optInt("prompt_tokens") ?: 0) + (u?.optInt("completion_tokens") ?: 0)
-            }
-
-            val parsed = JSONObject(extractJsonObject(rawOut))
-            val trList = parsed.getJSONArray("translations")
-            val merged = JSONArray()
-            for (i in 0 until bubbles.length()) {
-                val b = bubbles.getJSONObject(i)
-                val bid = b.getString("id")
-                for (j in 0 until trList.length()) {
-                    val item = trList.getJSONObject(j)
-                    if (item.optString("id") == bid) {
-                        val trText = item.optString("translated").trim()
-                        if (trText.isNotEmpty()) {
-                            merged.put(JSONObject().apply {
-                                put("id", bid)
-                                put("original", item.optString("original", b.optString("text")))
-                                put("translated", trText)
-                                put("character", item.optString("character", b.optString("speaker_hint", "Unknown")))
-                                put("tone", item.optString("tone", "neutral"))
-                                put("bbox", b.getJSONObject("bbox"))
-                            })
-                        }
-                        break
+                val bodyJson = if (provider == "gemini") {
+                    JSONObject().apply {
+                        put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                        put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText)))))
+                        put("generationConfig", JSONObject().put("temperature", 0.35).put("responseMimeType", "application/json"))
+                    }
+                } else {
+                    JSONObject().apply {
+                        put("model", usedModel)
+                        put("temperature", 0.35)
+                        put("response_format", JSONObject().put("type", "json_object"))
+                        put("messages", JSONArray().apply {
+                            put(JSONObject().put("role", "system").put("content", sys))
+                            put(JSONObject().put("role", "user").put("content", userText))
+                        })
                     }
                 }
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 20000
+                    readTimeout = 30000
+                    setRequestProperty("Content-Type", "application/json")
+                    if (provider == "gemini") setRequestProperty("x-goog-api-key", apiKey)
+                    else setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson.toString()) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val respText = if (stream != null) BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
+                if (code !in 200..299) {
+                    val ex = ProviderHttpException(code, friendlyProviderStatus(provider, code, respText))
+                    lastEx = ex
+                    if (code == 404 || (provider != "gemini" && code == 400)) continue
+                    throw ex
+                }
+
+                val data = JSONObject(respText)
+                val rawOut: String
+                val tokens: Int
+                if (provider == "gemini") {
+                    rawOut = data.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).optString("text")
+                    val u = data.optJSONObject("usageMetadata")
+                    tokens = (u?.optInt("promptTokenCount") ?: 0) + (u?.optInt("candidatesTokenCount") ?: 0)
+                } else {
+                    rawOut = data.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                    val u = data.optJSONObject("usage")
+                    tokens = (u?.optInt("prompt_tokens") ?: 0) + (u?.optInt("completion_tokens") ?: 0)
+                }
+
+                val parsed = JSONObject(extractJsonObject(rawOut))
+                val trList = parsed.getJSONArray("translations")
+                val merged = JSONArray()
+                for (i in 0 until bubbles.length()) {
+                    val b = bubbles.getJSONObject(i)
+                    val bid = b.getString("id")
+                    for (j in 0 until trList.length()) {
+                        val item = trList.getJSONObject(j)
+                        if (item.optString("id") == bid) {
+                            val trText = item.optString("translated").trim()
+                            if (trText.isNotEmpty()) {
+                                merged.put(JSONObject().apply {
+                                    put("id", bid)
+                                    put("original", item.optString("original", b.optString("text")))
+                                    put("translated", trText)
+                                    put("character", item.optString("character", b.optString("speaker_hint", "Unknown")))
+                                    put("tone", item.optString("tone", "neutral"))
+                                    put("bbox", b.getJSONObject("bbox"))
+                                })
+                            }
+                            break
+                        }
+                    }
+                }
+                if (merged.length() != bubbles.length()) throw ProviderHttpException(500, "AI translation was incomplete. Please retry.")
+                return Triple(merged, tokens, usedModel)
+            } finally {
+                conn?.disconnect()
             }
-            if (merged.length() != bubbles.length()) throw ProviderHttpException(500, "AI translation was incomplete. Please retry.")
-            return Triple(merged, tokens, usedModel)
-        } finally {
-            conn?.disconnect()
         }
+        throw lastEx
     }
 
     private class ProviderHttpException(val code: Int, message: String) : Exception(message)
@@ -891,113 +1033,146 @@ class LocalBackendModule(private val reactContext: ReactApplicationContext) :
         val glossaryNote = if (glossary.length() == 0) "" else "\nRespect this glossary:\n$glossary"
         val sys = "You are a senior comic/webtoon OCR and localization translator. Carefully read EVERY speech bubble, thought bubble, narration box, and important caption visible in the image, in natural reading order. Translate each one from $sourceName into natural, expressive $targetName. Preserve character personalities, emotions, humor, sarcasm, and honorifics where appropriate. Ignore watermarks, page numbers, and pure tiny SFX unless they carry dialogue meaning. For each bubble, provide its tight bounding box on a 0-1000 normalized scale as box_2d: [ymin, xmin, ymax, xmax] where 0 is top/left and 1000 is bottom/right. If there is no dialogue text on the page, return an empty translations array. Return ONLY valid JSON with this exact schema: {\"source_language_detected\":\"en/pt/ja/ko/zh/etc\",\"translations\":[{\"id\":\"bubble_1\",\"original\":\"exact text\",\"translated\":\"natural localization\",\"character\":\"speaker guess\",\"tone\":\"neutral/excited/angry/shocked/etc\",\"box_2d\":[100,200,260,480]}]}$glossaryNote"
 
-        var conn: HttpURLConnection? = null
-        try {
-            val usedModel: String
-            val bodyJson: JSONObject
-            val urlStr: String
-            if (provider == "gemini") {
-                usedModel = if (model.isBlank() || model == "auto") "gemini-2.5-flash" else model
-                urlStr = "https://generativelanguage.googleapis.com/v1beta/models/$usedModel:generateContent"
-                bodyJson = JSONObject().apply {
-                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
-                    put("contents", JSONArray().put(JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", "Detect every speech bubble on this comic page and translate it into $targetName. Return only the JSON object."))
-                            put(JSONObject().put("inline_data", JSONObject().put("mime_type", imageMime).put("data", imageB64)))
-                        })
-                    }))
-                    put("generationConfig", JSONObject().put("temperature", 0.25).put("responseMimeType", "application/json"))
+        val candidates = mutableListOf<String>()
+        when (provider) {
+            "gemini" -> {
+                if (model.isNotBlank() && model != "auto" && model != "gemini-2.0-flash") candidates.add(model)
+                discoverGeminiFlashModels(apiKey).forEach { if (!candidates.contains(it)) candidates.add(it) }
+            }
+            "openrouter" -> {
+                if (model.isNotBlank() && model != "auto" && model != "google/gemini-2.0-flash-exp:free" && !model.contains("llama-3.3-70b-instruct")) {
+                    candidates.add(model)
                 }
-            } else {
-                val defaultM = if (provider == "openrouter") "google/gemini-2.0-flash-exp:free" else "meta-llama/llama-4-scout-17b-16e-instruct"
-                val useDefault = model.isBlank() || model == "auto" ||
-                    (provider == "groq" && !model.contains("llama-4") && !model.contains("vision")) ||
-                    (provider == "openrouter" && model.contains("llama-3.3-70b-instruct"))
-                usedModel = if (useDefault) defaultM else model
-                urlStr = if (provider == "openrouter") "https://openrouter.ai/api/v1/chat/completions" else "https://api.groq.com/openai/v1/chat/completions"
-                val dataUrl = "data:$imageMime;base64,$imageB64"
-                bodyJson = JSONObject().apply {
-                    put("model", usedModel)
-                    put("temperature", 0.25)
-                    put("response_format", JSONObject().put("type", "json_object"))
-                    put("messages", JSONArray().apply {
-                        put(JSONObject().put("role", "system").put("content", sys))
-                        put(JSONObject().apply {
-                            put("role", "user")
-                            put("content", JSONArray().apply {
-                                put(JSONObject().put("type", "text").put("text", "Detect every speech bubble on this comic page and translate it into $targetName. Return only the JSON object."))
-                                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", dataUrl)))
-                            })
-                        })
-                    })
+                listOf("openrouter/free", "nvidia/nemotron-3.5-super-vl:free").forEach { if (!candidates.contains(it)) candidates.add(it) }
+            }
+            else -> {
+                val lm = model.lowercase(Locale.US)
+                if (model.isNotBlank() && model != "auto" && (lm.contains("vision") || lm.contains("-vl") || lm.contains("maverick") || lm.contains("scout") || lm.contains("qwen3.8") || lm.contains("muse-spark"))) {
+                    candidates.add(model)
+                }
+                discoverGroqModels(apiKey, true).forEach { if (!candidates.contains(it)) candidates.add(it) }
+                if (candidates.isEmpty()) {
+                    throw ProviderHttpException(400, "No image-reading model is currently available on your Groq account. Add a free Google Gemini or OpenRouter key in AI & Keys to translate online comic pages.")
                 }
             }
-
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 20000
-                readTimeout = 60000
-                setRequestProperty("Content-Type", "application/json")
-                if (provider == "gemini") setRequestProperty("x-goog-api-key", apiKey)
-                else setRequestProperty("Authorization", "Bearer $apiKey")
-            }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson.toString()) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val respText = if (stream != null) BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
-            if (code !in 200..299) {
-                throw ProviderHttpException(code, friendlyProviderStatus(provider, code, respText))
-            }
-
-            val data = JSONObject(respText)
-            val rawOut: String
-            val tokens: Int
-            if (provider == "gemini") {
-                rawOut = data.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).optString("text")
-                val u = data.optJSONObject("usageMetadata")
-                tokens = (u?.optInt("promptTokenCount") ?: 0) + (u?.optInt("candidatesTokenCount") ?: 0)
-            } else {
-                rawOut = data.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
-                val u = data.optJSONObject("usage")
-                tokens = (u?.optInt("prompt_tokens") ?: 0) + (u?.optInt("completion_tokens") ?: 0)
-            }
-
-            val parsed = JSONObject(extractJsonObject(rawOut))
-            val detected = parsed.optString("source_language_detected", sourceLang)
-            val trList = parsed.getJSONArray("translations")
-            val merged = JSONArray()
-            for (i in 0 until trList.length()) {
-                val item = trList.getJSONObject(i)
-                val trText = item.optString("translated").trim()
-                if (trText.isEmpty()) continue
-                val origText = item.optString("original").trim()
-                val arr = item.optJSONArray("box_2d")
-                val (x, y, w, h) = if (arr != null && arr.length() == 4) {
-                    val ymin = arr.optDouble(0, 0.0).coerceIn(0.0, 990.0)
-                    val xmin = arr.optDouble(1, 0.0).coerceIn(0.0, 990.0)
-                    val ymax = arr.optDouble(2, ymin + 80.0).coerceIn(ymin + 25.0, 1000.0)
-                    val xmax = arr.optDouble(3, xmin + 140.0).coerceIn(xmin + 40.0, 1000.0)
-                    intArrayOf(Math.round(xmin).toInt(), Math.round(ymin).toInt(), Math.round(xmax - xmin).toInt(), Math.round(ymax - ymin).toInt())
-                } else {
-                    intArrayOf(100, (80 + i * 140).coerceAtMost(820), 340, 110)
-                }
-                val bid = item.optString("id").trim().ifEmpty { "bubble_${i + 1}" }
-                merged.put(JSONObject().apply {
-                    put("id", bid)
-                    put("original", origText.ifEmpty { trText })
-                    put("translated", trText)
-                    put("character", item.optString("character", "Speaker"))
-                    put("tone", item.optString("tone", "neutral"))
-                    put("bbox", JSONObject().put("x", x).put("y", y).put("w", w).put("h", h))
-                })
-            }
-            return VisionResult(merged, tokens, usedModel, detected)
-        } finally {
-            conn?.disconnect()
         }
+        val tryList = candidates.take(3)
+        var lastEx: Exception = ProviderHttpException(404, "No available $provider vision model found.")
+        val dataUrl = "data:$imageMime;base64,$imageB64"
+
+        for (usedModel in tryList) {
+            val formatAttempts = if (provider == "gemini") listOf(true) else listOf(true, false)
+            for (useJsonFormat in formatAttempts) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val urlStr = when (provider) {
+                        "gemini" -> "https://generativelanguage.googleapis.com/v1beta/models/$usedModel:generateContent"
+                        "openrouter" -> "https://openrouter.ai/api/v1/chat/completions"
+                        else -> "https://api.groq.com/openai/v1/chat/completions"
+                    }
+                    val bodyJson = if (provider == "gemini") {
+                        JSONObject().apply {
+                            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                            put("contents", JSONArray().put(JSONObject().apply {
+                                put("role", "user")
+                                put("parts", JSONArray().apply {
+                                    put(JSONObject().put("text", "Detect every speech bubble on this comic page and translate it into $targetName. Return only the JSON object."))
+                                    put(JSONObject().put("inline_data", JSONObject().put("mime_type", imageMime).put("data", imageB64)))
+                                })
+                            }))
+                            put("generationConfig", JSONObject().put("temperature", 0.25).put("responseMimeType", "application/json"))
+                        }
+                    } else {
+                        JSONObject().apply {
+                            put("model", usedModel)
+                            put("temperature", 0.25)
+                            if (useJsonFormat) put("response_format", JSONObject().put("type", "json_object"))
+                            put("messages", JSONArray().apply {
+                                put(JSONObject().put("role", "system").put("content", sys))
+                                put(JSONObject().apply {
+                                    put("role", "user")
+                                    put("content", JSONArray().apply {
+                                        put(JSONObject().put("type", "text").put("text", "Detect every speech bubble on this comic page and translate it into $targetName. Return only the JSON object."))
+                                        put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", dataUrl)))
+                                    })
+                                })
+                            })
+                        }
+                    }
+
+                    conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 20000
+                        readTimeout = 60000
+                        setRequestProperty("Content-Type", "application/json")
+                        if (provider == "gemini") setRequestProperty("x-goog-api-key", apiKey)
+                        else setRequestProperty("Authorization", "Bearer $apiKey")
+                    }
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(bodyJson.toString()) }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val respText = if (stream != null) BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText() else ""
+                    if (code !in 200..299) {
+                        val lowerErr = respText.lowercase(Locale.US)
+                        val ex = ProviderHttpException(code, friendlyProviderStatus(provider, code, respText))
+                        lastEx = ex
+                        if (provider != "gemini" && code == 400 && useJsonFormat && (lowerErr.contains("response_format") || lowerErr.contains("json_object"))) {
+                            continue
+                        }
+                        if (code == 404 || (provider != "gemini" && code == 400)) break
+                        throw ex
+                    }
+
+                    val data = JSONObject(respText)
+                    val rawOut: String
+                    val tokens: Int
+                    if (provider == "gemini") {
+                        rawOut = data.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).optString("text")
+                        val u = data.optJSONObject("usageMetadata")
+                        tokens = (u?.optInt("promptTokenCount") ?: 0) + (u?.optInt("candidatesTokenCount") ?: 0)
+                    } else {
+                        rawOut = data.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                        val u = data.optJSONObject("usage")
+                        tokens = (u?.optInt("prompt_tokens") ?: 0) + (u?.optInt("completion_tokens") ?: 0)
+                    }
+
+                    val parsed = JSONObject(extractJsonObject(rawOut))
+                    val detected = parsed.optString("source_language_detected", sourceLang)
+                    val trList = parsed.getJSONArray("translations")
+                    val merged = JSONArray()
+                    for (i in 0 until trList.length()) {
+                        val item = trList.getJSONObject(i)
+                        val trText = item.optString("translated").trim()
+                        if (trText.isEmpty()) continue
+                        val origText = item.optString("original").trim()
+                        val arr = item.optJSONArray("box_2d")
+                        val (x, y, w, h) = if (arr != null && arr.length() == 4) {
+                            val ymin = arr.optDouble(0, 0.0).coerceIn(0.0, 990.0)
+                            val xmin = arr.optDouble(1, 0.0).coerceIn(0.0, 990.0)
+                            val ymax = arr.optDouble(2, ymin + 80.0).coerceIn(ymin + 25.0, 1000.0)
+                            val xmax = arr.optDouble(3, xmin + 140.0).coerceIn(xmin + 40.0, 1000.0)
+                            intArrayOf(Math.round(xmin).toInt(), Math.round(ymin).toInt(), Math.round(xmax - xmin).toInt(), Math.round(ymax - ymin).toInt())
+                        } else {
+                            intArrayOf(100, (80 + i * 140).coerceAtMost(820), 340, 110)
+                        }
+                        val bid = item.optString("id").trim().ifEmpty { "bubble_${i + 1}" }
+                        merged.put(JSONObject().apply {
+                            put("id", bid)
+                            put("original", origText.ifEmpty { trText })
+                            put("translated", trText)
+                            put("character", item.optString("character", "Speaker"))
+                            put("tone", item.optString("tone", "neutral"))
+                            put("bbox", JSONObject().put("x", x).put("y", y).put("w", w).put("h", h))
+                        })
+                    }
+                    return VisionResult(merged, tokens, usedModel, detected)
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+        }
+        throw lastEx
     }
 
     @ReactMethod
