@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+.env
+.dev_encryption.key
+backend/static/cache/*.png
+
+# Secrets, signing keys & maintainer docs
+*.key
+*.jks
+*.keystore
+SETUP.md
+
+# Built binaries
+*.apk
+*.aab
+*.idsig
+*.exe
+
+# Node / Expo / Android build outputs
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/dist_check/
+mobile/web-build/
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/build/
+mobile/android/local.properties
+*.log

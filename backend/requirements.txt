@@ -1,0 +1,21 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+sqlalchemy>=2.0.30
+pydantic>=2.7.0
+python-dotenv>=1.0.1
+cryptography>=42.0.0
+httpx>=0.27.0
+pillow>=10.3.0
+opencv-python-headless>=4.9.0
+numpy>=1.26.0
+bcrypt>=4.1.0
+PyJWT>=2.8.0
+python-multipart>=0.0.9
+pytest>=8.0.0
+
+# Optional local OCR & offline translation packages (install only when needed):
+# paddleocr>=2.7.3
+# paddlepaddle>=2.6.0
+# easyocr>=1.7.1
+# pytesseract>=0.3.10
+# argostranslate>=1.9.6

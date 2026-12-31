@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "KawaiiToon",
+    "slug": "kawaiitoon-ai-reader",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": false,
+    "splash": {
+      "image": "./assets/images/splash.png",
+      "resizeMode": "cover",
+      "backgroundColor": "#F8F6FF"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.kawaiitoon.reader"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/icon.png",
+        "backgroundColor": "#FFE8F2"
+      },
+      "package": "com.kawaiitoon.reader"
+    },
+    "web": {
+      "favicon": "./assets/images/icon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-font"
+    ]
+  }
+}
